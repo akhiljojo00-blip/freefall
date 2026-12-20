@@ -10,7 +10,7 @@ import {
   Tray
 } from 'electron';
 import path from 'node:path';
-import type { ActiveTask, AppSnapshot, SessionMode } from '../shared/ipcTypes';
+import type { ActiveTask, AppSnapshot, LiveStatus, SessionMode } from '../shared/ipcTypes';
 import { BrainManager } from './brainManager';
 import type { DisplayInfo } from './protocol';
 import { ScreenCaptureService } from './screenCapture';
@@ -27,8 +27,23 @@ let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 let confirmTimer: NodeJS.Timeout | null = null;
+let transcriptSeq = 0;
 
 const brain = new BrainManager();
+
+function initialLiveStatus(): LiveStatus {
+  return {
+    on: false,
+    provider: null,
+    fps: null,
+    audioRate: 24000,
+    error: null,
+    speak: true,
+    userSpeaking: false,
+    agentSpeaking: false,
+    transcript: []
+  };
+}
 
 const state: AppSnapshot = {
   connection: 'off',
@@ -36,8 +51,9 @@ const state: AppSnapshot = {
   label: 'Idle',
   mode: 'dry-run',
   capturing: false,
+  listening: false,
   alwaysOnTop: true,
-  // Zero-cost test mode defaults ON for Milestone 1 unless FREEFALL_DEMO=0 is set.
+  // Zero-cost test mode defaults ON unless FREEFALL_DEMO=0 is set.
   demoMode: process.env.FREEFALL_DEMO !== '0',
   brainInfo: null,
   answer: null,
@@ -46,6 +62,7 @@ const state: AppSnapshot = {
   recentTasks: [],
   plannedLines: [],
   pendingConfirm: null,
+  live: initialLiveStatus(),
   lastError: null,
   pttNotice: null,
   logsTail: []
@@ -68,7 +85,7 @@ const wsClient = new FreefallWsClient({
   onLabel: (data) => {
     state.label = data.label;
     if (data.label === 'Listening' || data.label === 'Paused' || data.label === 'Idle') {
-      if (!state.currentTask || state.currentTask.state !== 'active') {
+      if (!state.live.on && (!state.currentTask || state.currentTask.state !== 'active')) {
         capture.stop();
       }
     }
@@ -99,7 +116,7 @@ const wsClient = new FreefallWsClient({
 
     if (data.state === 'active' || data.state === 'queued') {
       state.currentTask = updated;
-      // Privacy-first: capture only while a task is actively running.
+      // Privacy-first: capture only while a task or live session is actively running.
       capture.start();
     } else {
       if (state.currentTask && state.currentTask.taskId === data.task_id) {
@@ -108,8 +125,10 @@ const wsClient = new FreefallWsClient({
       state.recentTasks = [
         updated,
         ...state.recentTasks.filter((t) => t.taskId !== data.task_id)
-      ].slice(0, 8);
-      capture.stop();
+      ].slice(0, 20);
+      if (!state.live.on) {
+        capture.stop();
+      }
     }
     pushSnapshot();
   },
@@ -131,13 +150,66 @@ const wsClient = new FreefallWsClient({
       receivedAt: Date.now()
     };
     showWindow();
-    // Auto-deny on timeout to keep safety fail-closed.
     confirmTimer = setTimeout(() => {
       if (state.pendingConfirm?.confirmId === data.confirm_id) {
         resolveConfirm(data.confirm_id, false);
       }
     }, Math.ceil(countdownS * 1000));
     pushSnapshot();
+  },
+  onLiveState: (data) => {
+    state.live = {
+      ...state.live,
+      on: data.on,
+      provider: data.provider ?? state.live.provider,
+      fps: data.fps ?? null,
+      audioRate: data.audio_rate ?? state.live.audioRate,
+      error: data.error ?? null,
+      userSpeaking: data.on ? state.live.userSpeaking : false,
+      agentSpeaking: data.on ? state.live.agentSpeaking : false
+    };
+    if (data.on) {
+      capture.start();
+    } else {
+      clearRendererAudio();
+      if (!state.currentTask) {
+        capture.stop();
+      }
+    }
+    pushSnapshot();
+  },
+  onLiveTranscript: (data) => {
+    const isFinal = data.final === true;
+    const list = [...state.live.transcript];
+    const last = list[list.length - 1];
+    if (last && last.role === data.role && !last.final) {
+      list[list.length - 1] = { ...last, text: data.text, final: isFinal };
+    } else {
+      transcriptSeq += 1;
+      list.push({ id: transcriptSeq, role: data.role, text: data.text, final: isFinal });
+    }
+    state.live = {
+      ...state.live,
+      transcript: list.slice(-40)
+    };
+    pushSnapshot();
+  },
+  onLiveActivity: (data) => {
+    state.live = {
+      ...state.live,
+      userSpeaking: data.who === 'user' ? data.active : state.live.userSpeaking,
+      agentSpeaking: data.who === 'agent' ? data.active : state.live.agentSpeaking
+    };
+    if (data.who === 'agent' && data.interrupted) {
+      clearRendererAudio();
+    }
+    pushSnapshot();
+  },
+  onVoiceOut: (pcm16) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const copy = pcm16.buffer.slice(pcm16.byteOffset, pcm16.byteOffset + pcm16.byteLength);
+      mainWindow.webContents.send('freefall:voice-out', copy);
+    }
   },
   onError: (data) => {
     state.lastError = {
@@ -149,8 +221,11 @@ const wsClient = new FreefallWsClient({
   },
   onClose: (code, reason) => {
     capture.stop();
+    clearRendererAudio();
     clearPendingConfirm(true);
     state.currentTask = null;
+    state.listening = false;
+    state.live = { ...initialLiveStatus(), speak: state.live.speak };
     if (!isQuitting) {
       state.connection = 'error';
       state.connectionNote = `Disconnected from brain (code=${code}${reason ? `: ${reason}` : ''})`;
@@ -176,6 +251,12 @@ const capture = new ScreenCaptureService({
     pushSnapshot();
   }
 });
+
+function clearRendererAudio(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('freefall:clear-audio');
+  }
+}
 
 function clearConfirmTimer(): void {
   if (confirmTimer) {
@@ -226,10 +307,13 @@ function getDisplays(): DisplayInfo[] {
 
 async function startAndConnect(): Promise<void> {
   capture.stop();
+  clearRendererAudio();
   clearPendingConfirm(false);
   wsClient.close();
   state.currentTask = null;
   state.plannedLines = [];
+  state.listening = false;
+  state.live = { ...initialLiveStatus(), speak: state.live.speak };
   state.lastError = null;
   state.connection = 'starting-brain';
   state.connectionNote = state.demoMode
@@ -248,6 +332,7 @@ async function startAndConnect(): Promise<void> {
       onExit: (code) => {
         if (isQuitting) return;
         capture.stop();
+        clearRendererAudio();
         wsClient.close();
         state.connection = 'error';
         state.connectionNote = `Brain exited unexpectedly (code=${code ?? 'unknown'})`;
@@ -267,6 +352,7 @@ async function startAndConnect(): Promise<void> {
     });
   } catch (err) {
     capture.stop();
+    clearRendererAudio();
     wsClient.close();
     state.connection = 'error';
     state.connectionNote = err instanceof Error ? err.message : String(err);
@@ -276,15 +362,25 @@ async function startAndConnect(): Promise<void> {
 
 function stopActiveTask(): void {
   capture.stop();
+  clearRendererAudio();
   clearPendingConfirm(true);
+  state.listening = false;
   if (wsClient.isOpen()) {
     wsClient.sendInputNack('escape');
+    if (state.live.on) {
+      wsClient.sendLiveStop();
+    }
   }
+  state.live = {
+    ...state.live,
+    on: false,
+    userSpeaking: false,
+    agentSpeaking: false
+  };
   pushSnapshot();
 }
 
 function createTrayIcon(): Electron.NativeImage {
-  // Simple 16x16 indigo drop icon encoded as inline SVG data URL.
   const svg = `
     <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
       <rect width="32" height="32" rx="8" fill="#18181b"/>
@@ -297,15 +393,18 @@ function createTrayIcon(): Electron.NativeImage {
 
 function updateTrayTooltip(): void {
   if (!tray) return;
-  const suffix = state.capturing ? ' (Capturing)' : '';
-  tray.setToolTip(`Freefall — ${state.connection}${suffix}`);
+  const parts = [`Freefall — ${state.connection}`];
+  if (state.listening) parts.push('Listening');
+  if (state.capturing) parts.push('Capturing');
+  if (state.live.on) parts.push('Live');
+  tray.setToolTip(parts.join(' · '));
 }
 
 function createTray(): void {
   tray = new Tray(createTrayIcon());
   const menu = Menu.buildFromTemplate([
     { label: 'Show Freefall', click: () => showWindow() },
-    { label: 'Stop Task (Ctrl+Alt+X)', click: () => stopActiveTask() },
+    { label: 'Stop Task / Live (Ctrl+Alt+X)', click: () => stopActiveTask() },
     { type: 'separator' },
     {
       label: 'Quit Freefall',
@@ -335,7 +434,7 @@ function showWindow(): void {
 function createWindow(): void {
   const { workArea } = screen.getPrimaryDisplay();
   const width = 376;
-  const height = 560;
+  const height = 600;
   const x = Math.max(workArea.x, workArea.x + workArea.width - width - 20);
   const y = Math.max(workArea.y, workArea.y + workArea.height - height - 20);
 
@@ -343,7 +442,7 @@ function createWindow(): void {
     width,
     height,
     minWidth: 340,
-    minHeight: 400,
+    minHeight: 420,
     x,
     y,
     title: 'Freefall',
@@ -382,14 +481,9 @@ function registerShortcuts(): void {
 
   const pttOk = globalShortcut.register(PTT_SHORTCUT, () => {
     showWindow();
-    state.pttNotice = 'Push-to-talk audio pipeline lands in Milestone 2 (Ctrl+Shift+Space).';
-    pushSnapshot();
-    setTimeout(() => {
-      if (state.pttNotice) {
-        state.pttNotice = null;
-        pushSnapshot();
-      }
-    }, 3500);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('freefall:toggle-ptt');
+    }
   });
   if (!pttOk) {
     state.logsTail = [...state.logsTail, `Could not register ${PTT_SHORTCUT}`].slice(-50);
@@ -399,7 +493,7 @@ function registerShortcuts(): void {
 function registerIpc(): void {
   ipcMain.handle('freefall:get-snapshot', () => ({ ...state }));
 
-  ipcMain.handle('freefall:send-text', async (_event, text: unknown) => {
+  ipcMain.handle('freefall:send-text', async (_event, text: unknown, options: unknown) => {
     if (typeof text !== 'string' || !text.trim()) return;
     if (!wsClient.isOpen()) {
       state.lastError = {
@@ -410,11 +504,14 @@ function registerIpc(): void {
       pushSnapshot();
       return;
     }
+    const replay =
+      typeof options === 'object' &&
+      options !== null &&
+      (options as { replay?: unknown }).replay === true;
     state.plannedLines = [];
     state.lastError = null;
-    // Start capture immediately when dispatching a task so the brain gets a fresh frame.
     capture.start();
-    wsClient.sendText(text.trim());
+    wsClient.sendText(text.trim(), replay ? { replay: true } : undefined);
     pushSnapshot();
   });
 
@@ -423,7 +520,6 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('freefall:set-mode', async (_event, mode: unknown) => {
-    // Milestone 1 allows dry-run and guide only; drive/background remain locked.
     if (mode !== 'dry-run' && mode !== 'guide') return;
     const nextMode: SessionMode = mode;
     if (nextMode === state.mode) return;
@@ -478,10 +574,90 @@ function registerIpc(): void {
     isQuitting = true;
     app.quit();
   });
+
+  // Milestone 2: Push-to-Talk & Live audio IPC
+  ipcMain.handle('freefall:set-listening', (_event, listening: unknown) => {
+    if (typeof listening !== 'boolean') return;
+    state.listening = listening;
+    pushSnapshot();
+  });
+
+  ipcMain.on('freefall:audio-chunk', (_event, chunk: unknown) => {
+    if (!wsClient.isOpen()) return;
+    if (chunk instanceof ArrayBuffer) {
+      wsClient.sendAudioIn(Buffer.from(chunk));
+    } else if (ArrayBuffer.isView(chunk)) {
+      wsClient.sendAudioIn(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+    }
+  });
+
+  ipcMain.handle('freefall:end-audio', () => {
+    state.listening = false;
+    if (wsClient.isOpen()) {
+      wsClient.sendAudioEnd();
+    }
+    pushSnapshot();
+  });
+
+  ipcMain.handle('freefall:report-audio-error', (_event, message: unknown) => {
+    if (typeof message !== 'string' || !message.trim()) return;
+    state.listening = false;
+    state.lastError = {
+      code: 'mic',
+      message: message.trim(),
+      at: Date.now()
+    };
+    pushSnapshot();
+  });
+
+  ipcMain.handle('freefall:live-start', (_event, speak: unknown) => {
+    if (!wsClient.isOpen()) {
+      state.lastError = {
+        code: 'offline',
+        message: 'Connect to the brain before starting Live mode.',
+        at: Date.now()
+      };
+      pushSnapshot();
+      return;
+    }
+    const wantSpeak = speak === true;
+    state.live = {
+      ...state.live,
+      error: null,
+      speak: wantSpeak,
+      transcript: []
+    };
+    wsClient.sendLiveStart({ speak: wantSpeak });
+    pushSnapshot();
+  });
+
+  ipcMain.handle('freefall:live-stop', () => {
+    clearRendererAudio();
+    if (wsClient.isOpen()) {
+      wsClient.sendLiveStop();
+    }
+    state.live = {
+      ...state.live,
+      on: false,
+      userSpeaking: false,
+      agentSpeaking: false
+    };
+    if (!state.currentTask) {
+      capture.stop();
+    }
+    pushSnapshot();
+  });
+
+  ipcMain.handle('freefall:live-speak', (_event, speak: unknown) => {
+    if (typeof speak !== 'boolean') return;
+    state.live = { ...state.live, speak };
+    pushSnapshot();
+  });
 }
 
 async function shutdown(): Promise<void> {
   capture.stop();
+  clearRendererAudio();
   clearConfirmTimer();
   globalShortcut.unregisterAll();
   wsClient.close();

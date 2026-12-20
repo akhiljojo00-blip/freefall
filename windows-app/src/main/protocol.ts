@@ -48,6 +48,11 @@ export interface InputTextAppendPayload {
   spoken?: boolean;
 }
 
+export interface LiveStartPayload {
+  provider?: string | null;
+  speak?: boolean | null;
+}
+
 export interface ConfirmReplyPayload {
   confirm_id: string;
   approved: boolean;
@@ -149,6 +154,26 @@ export interface TaskUpdatedData {
   title: string;
   notes?: string[] | string;
   origin?: 'user' | 'model';
+}
+
+export interface LiveStateData {
+  on: boolean;
+  provider?: string | null;
+  fps?: number | null;
+  audio_rate?: number;
+  error?: string;
+}
+
+export interface LiveTranscriptData {
+  role: 'user' | 'agent';
+  text: string;
+  final?: boolean;
+}
+
+export interface LiveActivityData {
+  who: 'user' | 'agent';
+  active: boolean;
+  interrupted?: boolean;
 }
 
 export interface ErrorData {

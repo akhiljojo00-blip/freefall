@@ -2,10 +2,12 @@ import { FormEvent, useState } from 'react';
 
 interface AskBarProps {
   disabled: boolean;
+  listening: boolean;
   onSubmit: (text: string) => void;
+  onToggleMic: () => void;
 }
 
-export function AskBar({ disabled, onSubmit }: AskBarProps) {
+export function AskBar({ disabled, listening, onSubmit, onToggleMic }: AskBarProps) {
   const [draft, setDraft] = useState('');
 
   const handleSubmit = (event: FormEvent) => {
@@ -21,23 +23,28 @@ export function AskBar({ disabled, onSubmit }: AskBarProps) {
       <form className="ask-bar" onSubmit={handleSubmit}>
         <button
           type="button"
-          className="mic-btn"
-          disabled
-          title="Push-to-talk audio lands in Milestone 2 (Ctrl+Shift+Space)"
-          aria-label="Microphone coming in Milestone 2"
+          className={`mic-btn ${listening ? 'recording' : ''}`}
+          disabled={disabled && !listening}
+          onClick={onToggleMic}
+          title={
+            listening
+              ? 'Stop Push-to-Talk (Ctrl+Shift+Space)'
+              : 'Start Push-to-Talk (Ctrl+Shift+Space)'
+          }
+          aria-label={listening ? 'Stop recording' : 'Start push to talk'}
         >
-          Mic
+          {listening ? '■' : '●'}
         </button>
         <input
           className="ask-input"
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="Ask Freefall to do something..."
-          disabled={disabled}
+          placeholder={listening ? 'Listening... click stop or Ctrl+Shift+Space' : 'Ask Freefall to do something...'}
+          disabled={disabled || listening}
           aria-label="Ask Freefall"
         />
-        <button type="submit" className="send-btn" disabled={disabled || !draft.trim()}>
+        <button type="submit" className="send-btn" disabled={disabled || listening || !draft.trim()}>
           Run
         </button>
       </form>
@@ -46,7 +53,7 @@ export function AskBar({ disabled, onSubmit }: AskBarProps) {
           Stop: <span className="kbd">Ctrl+Alt+X</span>
         </span>
         <span>
-          Talk (M2): <span className="kbd">Ctrl+Shift+Space</span>
+          Talk: <span className="kbd">Ctrl+Shift+Space</span>
         </span>
       </div>
     </div>

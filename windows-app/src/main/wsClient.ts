@@ -7,6 +7,7 @@ import {
   CommandsData,
   ConfirmReplyPayload,
   ConfirmRequestData,
+  decodeMediaFrame,
   DisplayInfo,
   encodeMediaFrame,
   ErrorData,
@@ -14,7 +15,13 @@ import {
   InputNackPayload,
   InputTextAppendPayload,
   LabelUpdatedData,
+  LiveActivityData,
+  LiveStartPayload,
+  LiveStateData,
+  LiveTranscriptData,
+  MEDIA_KIND_AUDIO_IN,
   MEDIA_KIND_SCREEN_FRAME,
+  MEDIA_KIND_VOICE_OUT,
   ProtocolMode,
   SayData,
   SessionCreatedData,
@@ -29,6 +36,10 @@ export interface BrainEventCallbacks {
   onTaskUpdated: (data: TaskUpdatedData) => void;
   onCommands: (data: CommandsData) => void;
   onConfirmRequest: (data: ConfirmRequestData) => void;
+  onLiveState: (data: LiveStateData) => void;
+  onLiveTranscript: (data: LiveTranscriptData) => void;
+  onLiveActivity: (data: LiveActivityData) => void;
+  onVoiceOut: (pcm16: Buffer) => void;
   onError: (data: ErrorData) => void;
   onClose: (code: number, reason: string) => void;
   onLog?: (line: string) => void;
@@ -105,12 +116,12 @@ export class FreefallWsClient {
 
       ws.on('open', () => {
         const createData: SessionCreatePayload = {
-          client: 'Freefall.windows-app/0.1',
+          client: 'Freefall.windows-app/0.2',
           displays: options.displays,
           modes: ['dry-run', 'guide'],
           mode: options.mode,
           input_backend: 'dry-run',
-          capabilities: [],
+          capabilities: ['live', 'voice.out'],
           drive_consent: false,
           capture: 'screen',
           confirmations: true,
@@ -129,9 +140,24 @@ export class FreefallWsClient {
 
       ws.on('message', (raw, isBinary) => {
         if (isBinary) {
-          // Binary voice_out frames will be handled in Milestone 2.
+          if (!this.verified) return;
+          const buf = Buffer.isBuffer(raw)
+            ? raw
+            : Array.isArray(raw)
+              ? Buffer.concat(raw)
+              : Buffer.from(raw);
+          try {
+            const decoded = decodeMediaFrame(buf);
+            if (decoded.kind === MEDIA_KIND_VOICE_OUT && decoded.payload.length > 0) {
+              this.callbacks.onVoiceOut(decoded.payload);
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.callbacks.onLog?.(`Ignored invalid binary media frame: ${msg}`);
+          }
           return;
         }
+
         let parsed: { type?: string; data?: Record<string, unknown> };
         try {
           parsed = JSON.parse(raw.toString('utf8'));
@@ -206,7 +232,7 @@ export class FreefallWsClient {
       case 'computer.commands': {
         const cmdData = data as unknown as CommandsData;
         this.callbacks.onCommands(cmdData);
-        // Milestone 1 supports dry-run and guide only: acknowledge without posting OS input.
+        // Milestone 1 & 2 operate in dry-run / guide mode: acknowledge without posting OS input.
         const results: CommandResultPayload[] = (cmdData.cmds || []).map((cmd) => ({
           cmd_id: cmd.cmd_id,
           ok: true,
@@ -224,11 +250,19 @@ export class FreefallWsClient {
       case 'confirm.request':
         this.callbacks.onConfirmRequest(data as unknown as ConfirmRequestData);
         break;
+      case 'live.state':
+        this.callbacks.onLiveState(data as unknown as LiveStateData);
+        break;
+      case 'live.transcript':
+        this.callbacks.onLiveTranscript(data as unknown as LiveTranscriptData);
+        break;
+      case 'live.activity':
+        this.callbacks.onLiveActivity(data as unknown as LiveActivityData);
+        break;
       case 'error':
         this.callbacks.onError(data as unknown as ErrorData);
         break;
       default:
-        // Other v1 events (clock.report, computer.safety.*, etc.) are ignored in Milestone 1 UI.
         break;
     }
   }
@@ -238,9 +272,40 @@ export class FreefallWsClient {
     this.ws.send(buildEnvelope(type, data));
   }
 
-  sendText(text: string): void {
+  sendText(text: string, options?: { replay?: boolean }): void {
     const payload: InputTextAppendPayload = { text };
+    if (options?.replay === true) {
+      payload.replay = true;
+    }
     this.sendJson('input.text.append', payload);
+  }
+
+  sendAudioIn(pcm16: Buffer): void {
+    if (!this.isOpen() || !this.ws || pcm16.length === 0) return;
+    if (pcm16.length % 2 !== 0) {
+      this.callbacks.onLog?.('Dropped odd-length PCM16 audio chunk');
+      return;
+    }
+    this.mediaSeq = (this.mediaSeq + 1) >>> 0;
+    const binary = encodeMediaFrame(MEDIA_KIND_AUDIO_IN, this.now(), this.mediaSeq, pcm16);
+    this.ws.send(binary);
+  }
+
+  sendAudioEnd(): void {
+    this.sendJson('input.audio.end', {});
+  }
+
+  sendLiveStart(options: { provider?: string | null; speak?: boolean } = {}): void {
+    const payload: LiveStartPayload = {};
+    if (options.provider) {
+      payload.provider = options.provider;
+    }
+    payload.speak = options.speak === true;
+    this.sendJson('live.start', payload);
+  }
+
+  sendLiveStop(): void {
+    this.sendJson('live.stop', {});
   }
 
   sendConfirmReply(confirmId: string, approved: boolean): void {

@@ -12,7 +12,8 @@ const api: FreefallAPI = {
       ipcRenderer.removeListener('freefall:snapshot', handler);
     };
   },
-  sendText: (text: string) => ipcRenderer.invoke('freefall:send-text', text),
+  sendText: (text: string, options?: { replay?: boolean }) =>
+    ipcRenderer.invoke('freefall:send-text', text, options),
   stopTask: () => ipcRenderer.invoke('freefall:stop-task'),
   setMode: (mode: SessionMode) => ipcRenderer.invoke('freefall:set-mode', mode),
   replyConfirm: (confirmId: string, approved: boolean) =>
@@ -24,7 +25,37 @@ const api: FreefallAPI = {
   reconnect: () => ipcRenderer.invoke('freefall:reconnect'),
   setDemoMode: (enabled: boolean) => ipcRenderer.invoke('freefall:set-demo-mode', enabled),
   minimizeToTray: () => ipcRenderer.invoke('freefall:minimize-to-tray'),
-  quit: () => ipcRenderer.invoke('freefall:quit')
+  quit: () => ipcRenderer.invoke('freefall:quit'),
+  setListening: (listening: boolean) => ipcRenderer.invoke('freefall:set-listening', listening),
+  sendAudioChunk: (chunk: ArrayBuffer) => ipcRenderer.send('freefall:audio-chunk', chunk),
+  endAudio: () => ipcRenderer.invoke('freefall:end-audio'),
+  reportAudioError: (message: string) => ipcRenderer.invoke('freefall:report-audio-error', message),
+  onTogglePtt: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on('freefall:toggle-ptt', handler);
+    return () => {
+      ipcRenderer.removeListener('freefall:toggle-ptt', handler);
+    };
+  },
+  onVoiceOut: (listener: (pcm16: ArrayBuffer) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, pcm16: ArrayBuffer) => {
+      listener(pcm16);
+    };
+    ipcRenderer.on('freefall:voice-out', handler);
+    return () => {
+      ipcRenderer.removeListener('freefall:voice-out', handler);
+    };
+  },
+  onClearAudio: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on('freefall:clear-audio', handler);
+    return () => {
+      ipcRenderer.removeListener('freefall:clear-audio', handler);
+    };
+  },
+  startLive: (speak: boolean) => ipcRenderer.invoke('freefall:live-start', speak),
+  stopLive: () => ipcRenderer.invoke('freefall:live-stop'),
+  setLiveSpeak: (speak: boolean) => ipcRenderer.invoke('freefall:live-speak', speak)
 };
 
 contextBridge.exposeInMainWorld('freefall', api);

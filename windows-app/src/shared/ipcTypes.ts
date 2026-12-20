@@ -40,12 +40,32 @@ export interface BrainInfo {
   demoMode: boolean;
 }
 
+export interface LiveTranscriptEntry {
+  id: number;
+  role: 'user' | 'agent';
+  text: string;
+  final: boolean;
+}
+
+export interface LiveStatus {
+  on: boolean;
+  provider: string | null;
+  fps: number | null;
+  audioRate: number;
+  error: string | null;
+  speak: boolean;
+  userSpeaking: boolean;
+  agentSpeaking: boolean;
+  transcript: LiveTranscriptEntry[];
+}
+
 export interface AppSnapshot {
   connection: ConnectionState;
   connectionNote: string | null;
   label: string;
   mode: SessionMode;
   capturing: boolean;
+  listening: boolean;
   alwaysOnTop: boolean;
   demoMode: boolean;
   brainInfo: BrainInfo | null;
@@ -55,6 +75,7 @@ export interface AppSnapshot {
   recentTasks: ActiveTask[];
   plannedLines: string[];
   pendingConfirm: PendingConfirm | null;
+  live: LiveStatus;
   lastError: AppErrorBanner | null;
   pttNotice: string | null;
   logsTail: string[];
@@ -63,7 +84,7 @@ export interface AppSnapshot {
 export interface FreefallAPI {
   getSnapshot(): Promise<AppSnapshot>;
   onSnapshot(listener: (snapshot: AppSnapshot) => void): () => void;
-  sendText(text: string): Promise<void>;
+  sendText(text: string, options?: { replay?: boolean }): Promise<void>;
   stopTask(): Promise<void>;
   setMode(mode: SessionMode): Promise<void>;
   replyConfirm(confirmId: string, approved: boolean): Promise<void>;
@@ -75,6 +96,17 @@ export interface FreefallAPI {
   setDemoMode(enabled: boolean): Promise<void>;
   minimizeToTray(): Promise<void>;
   quit(): Promise<void>;
+  // Milestone 2: Push-to-Talk & Live audio
+  setListening(listening: boolean): Promise<void>;
+  sendAudioChunk(chunk: ArrayBuffer): void;
+  endAudio(): Promise<void>;
+  reportAudioError(message: string): Promise<void>;
+  onTogglePtt(listener: () => void): () => void;
+  onVoiceOut(listener: (pcm16: ArrayBuffer) => void): () => void;
+  onClearAudio(listener: () => void): () => void;
+  startLive(speak: boolean): Promise<void>;
+  stopLive(): Promise<void>;
+  setLiveSpeak(speak: boolean): Promise<void>;
 }
 
 declare global {

@@ -4,12 +4,21 @@ interface HeaderProps {
   connection: ConnectionState;
   label: string;
   capturing: boolean;
+  listening: boolean;
   alwaysOnTop: boolean;
   onTogglePin: () => void;
   onMinimize: () => void;
+  onOpenSettings?: () => void;
 }
 
-function statusMeta(connection: ConnectionState, label: string): { text: string; dotClass: string } {
+function statusMeta(
+  connection: ConnectionState,
+  label: string,
+  listening: boolean
+): { text: string; dotClass: string } {
+  if (listening) {
+    return { text: 'Listening', dotClass: 'listening' };
+  }
   switch (connection) {
     case 'connected':
       return {
@@ -33,11 +42,13 @@ export function Header({
   connection,
   label,
   capturing,
+  listening,
   alwaysOnTop,
   onTogglePin,
-  onMinimize
+  onMinimize,
+  onOpenSettings
 }: HeaderProps) {
-  const status = statusMeta(connection, label);
+  const status = statusMeta(connection, label, listening);
 
   return (
     <header className="app-header">
@@ -62,6 +73,17 @@ export function Header({
       </div>
 
       <div className="header-actions">
+        {onOpenSettings && (
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onOpenSettings}
+            title="Settings"
+            aria-label="Open settings"
+          >
+            ⚙
+          </button>
+        )}
         <button
           type="button"
           className={`icon-btn ${alwaysOnTop ? 'active' : ''}`}

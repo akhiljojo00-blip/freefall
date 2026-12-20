@@ -94,6 +94,7 @@ body,
 
 .dot.connected { background: var(--green); }
 .dot.connecting { background: var(--amber); }
+.dot.listening { background: #38bdf8; box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.25); }
 .dot.error { background: var(--red); }
 
 .capturing-pill {
@@ -216,13 +217,32 @@ body,
   border-radius: 50%;
   border: 1px solid var(--border-strong);
   background: var(--surface-2);
-  color: var(--ink-3);
-  cursor: not-allowed;
+  color: var(--ink-2);
+  cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: 11px;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.mic-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.mic-btn:disabled {
+  color: var(--ink-3);
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.mic-btn.recording {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: var(--red);
+  color: #fecaca;
+  animation: pulse 1.2s ease-in-out infinite;
 }
 
 .ask-input {
@@ -506,5 +526,50 @@ body,
   border-top: 1px solid var(--border);
   background: var(--surface);
   font-size: 11px;
+  color: var(--ink-3);
+}
+
+.speak-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.live-error {
+  font-size: 11px;
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  border-radius: 5px;
+  padding: 4px 6px;
+}
+
+.transcript-box {
+  max-height: 110px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.transcript-row {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ink-2);
+}
+
+.transcript-row.agent {
+  color: var(--ink);
+}
+
+.transcript-role {
+  font-weight: 600;
   color: var(--ink-3);
 }
