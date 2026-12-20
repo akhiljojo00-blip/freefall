@@ -1,5 +1,28 @@
 export type SessionMode = 'dry-run' | 'guide' | 'background' | 'drive';
 
+export type ProviderPreset = 'fake:demo' | 'gemini' | 'openrouter' | 'ollama';
+
+export type ApiKeyName = 'gemini' | 'openrouter' | 'openai';
+
+export interface PublicSettings {
+  providerPreset: ProviderPreset;
+  providerModel: string;
+  stt: string;
+  freefallBin: string;
+  ollamaBaseUrl: string;
+  encryptionAvailable: boolean;
+  configuredKeys: Record<ApiKeyName, boolean>;
+}
+
+export interface SaveSettingsInput {
+  providerPreset: ProviderPreset;
+  providerModel: string;
+  stt: string;
+  freefallBin: string;
+  ollamaBaseUrl: string;
+  apiKeys?: Partial<Record<ApiKeyName, string>>;
+}
+
 export type ConnectionState =
   | 'off'
   | 'starting-brain'
@@ -107,6 +130,11 @@ export interface FreefallAPI {
   startLive(speak: boolean): Promise<void>;
   stopLive(): Promise<void>;
   setLiveSpeak(speak: boolean): Promise<void>;
+  // Milestone 3: Settings & navigation
+  getSettings(): Promise<PublicSettings>;
+  saveSettings(input: SaveSettingsInput): Promise<PublicSettings>;
+  clearApiKey(name: ApiKeyName): Promise<PublicSettings>;
+  onOpenSettings(listener: () => void): () => void;
 }
 
 declare global {

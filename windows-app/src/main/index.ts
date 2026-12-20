@@ -10,10 +10,17 @@ import {
   Tray
 } from 'electron';
 import path from 'node:path';
-import type { ActiveTask, AppSnapshot, LiveStatus, SessionMode } from '../shared/ipcTypes';
+import type {
+  ActiveTask,
+  ApiKeyName,
+  AppSnapshot,
+  SaveSettingsInput,
+  SessionMode
+} from '../shared/ipcTypes';
 import { BrainManager } from './brainManager';
 import type { DisplayInfo } from './protocol';
 import { ScreenCaptureService } from './screenCapture';
+import { SettingsStore } from './settingsStore';
 import { FreefallWsClient } from './wsClient';
 
 const HOST = '127.0.0.1';
@@ -30,8 +37,9 @@ let confirmTimer: NodeJS.Timeout | null = null;
 let transcriptSeq = 0;
 
 const brain = new BrainManager();
+let settingsStore: SettingsStore | null = null;
 
-function initialLiveStatus(): LiveStatus {
+function initialLiveStatus() {
   return {
     on: false,
     provider: null,
@@ -315,17 +323,33 @@ async function startAndConnect(): Promise<void> {
   state.listening = false;
   state.live = { ...initialLiveStatus(), speak: state.live.speak };
   state.lastError = null;
+  const resolvedCfg = settingsStore
+    ? settingsStore.getResolvedBrainConfig()
+    : {
+        demoMode: state.demoMode,
+        provider: state.demoMode ? 'fake:demo' : 'gemini:gemini-2.5-flash',
+        decider: 'local',
+        stt: undefined,
+        binOverride: undefined,
+        extraEnv: {}
+      };
+  state.demoMode = resolvedCfg.demoMode;
   state.connection = 'starting-brain';
-  state.connectionNote = state.demoMode
+  state.connectionNote = resolvedCfg.demoMode
     ? 'Starting Freefall brain (fake:demo mode)...'
-    : 'Starting Freefall brain...';
+    : `Starting Freefall brain (${resolvedCfg.provider})...`;
   pushSnapshot();
 
   try {
     const started = await brain.start({
       host: HOST,
       port: PORT,
-      demoMode: state.demoMode,
+      demoMode: resolvedCfg.demoMode,
+      provider: resolvedCfg.provider,
+      decider: resolvedCfg.decider,
+      stt: resolvedCfg.stt,
+      binOverride: resolvedCfg.binOverride,
+      extraEnv: resolvedCfg.extraEnv,
       onLog: (line) => {
         state.logsTail = [...state.logsTail, line].slice(-50);
       },
@@ -404,6 +428,15 @@ function createTray(): void {
   tray = new Tray(createTrayIcon());
   const menu = Menu.buildFromTemplate([
     { label: 'Show Freefall', click: () => showWindow() },
+    {
+      label: 'Settings...',
+      click: () => {
+        showWindow();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('freefall:open-settings');
+        }
+      }
+    },
     { label: 'Stop Task / Live (Ctrl+Alt+X)', click: () => stopActiveTask() },
     { type: 'separator' },
     {
@@ -562,8 +595,45 @@ function registerIpc(): void {
 
   ipcMain.handle('freefall:set-demo-mode', async (_event, enabled: unknown) => {
     if (typeof enabled !== 'boolean' || enabled === state.demoMode) return;
+    if (settingsStore) {
+      const current = settingsStore.getPublicSettings();
+      settingsStore.saveSettings({
+        providerPreset: enabled ? 'fake:demo' : 'gemini',
+        providerModel: enabled ? '' : current.providerModel,
+        stt: current.stt,
+        freefallBin: current.freefallBin,
+        ollamaBaseUrl: current.ollamaBaseUrl
+      });
+    }
     state.demoMode = enabled;
     await startAndConnect();
+  });
+
+  // Milestone 3: Settings & secure key management
+  ipcMain.handle('freefall:get-settings', () => {
+    if (!settingsStore) {
+      settingsStore = new SettingsStore();
+    }
+    return settingsStore.getPublicSettings();
+  });
+
+  ipcMain.handle('freefall:save-settings', async (_event, input: unknown) => {
+    if (!settingsStore) {
+      settingsStore = new SettingsStore();
+    }
+    const updated = settingsStore.saveSettings(input as SaveSettingsInput);
+    await startAndConnect();
+    return updated;
+  });
+
+  ipcMain.handle('freefall:clear-api-key', (_event, name: unknown) => {
+    if (!settingsStore) {
+      settingsStore = new SettingsStore();
+    }
+    if (name !== 'gemini' && name !== 'openrouter' && name !== 'openai') {
+      return settingsStore.getPublicSettings();
+    }
+    return settingsStore.clearApiKey(name as ApiKeyName);
   });
 
   ipcMain.handle('freefall:minimize-to-tray', () => {
@@ -673,6 +743,7 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    settingsStore = new SettingsStore();
     registerIpc();
     createTray();
     createWindow();

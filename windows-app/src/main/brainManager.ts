@@ -8,6 +8,11 @@ export interface BrainLaunchOptions {
   host: string;
   port: number;
   demoMode: boolean;
+  provider?: string;
+  decider?: string;
+  stt?: string;
+  binOverride?: string;
+  extraEnv?: Record<string, string>;
   onLog?: (line: string) => void;
   onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
 }
@@ -75,7 +80,7 @@ function findAppDataFreefallExe(): string | null {
 /**
  * Dynamically resolve the Freefall brain command without hardcoding user paths.
  * Priority:
- *   1. FREEFALL_BIN env var override
+ *   1. Explicit binOverride / FREEFALL_BIN env var
  *   2. freefall.exe on system PATH
  *   3. %APPDATA%\Python\Python*\Scripts\freefall.exe (highest version first)
  *   4. Fallback: python -B -m freefall.cli (without -I so user site-packages stay visible)
@@ -84,6 +89,10 @@ export function resolveBrainCommand(options: {
   host: string;
   port: number;
   demoMode: boolean;
+  provider?: string;
+  decider?: string;
+  stt?: string;
+  binOverride?: string;
 }): ResolvedBrainCommand {
   const serveArgs = [
     'serve',
@@ -93,11 +102,22 @@ export function resolveBrainCommand(options: {
     String(options.port),
     '--only-named-hosted'
   ];
+
   if (options.demoMode) {
     serveArgs.push('--provider', 'fake:demo', '--decider', 'local');
+  } else {
+    if (options.provider) {
+      serveArgs.push('--provider', options.provider);
+    }
+    if (options.decider) {
+      serveArgs.push('--decider', options.decider);
+    }
+  }
+  if (options.stt) {
+    serveArgs.push('--stt', options.stt);
   }
 
-  const override = process.env.FREEFALL_BIN?.trim();
+  const override = (options.binOverride || process.env.FREEFALL_BIN || '').trim();
   if (override) {
     if (override.toLowerCase().endsWith('.py')) {
       const py = findInPath('python.exe') || 'python';
@@ -225,7 +245,11 @@ export class BrainManager {
     const resolved = resolveBrainCommand({
       host: options.host,
       port: options.port,
-      demoMode: options.demoMode
+      demoMode: options.demoMode,
+      provider: options.provider,
+      decider: options.decider,
+      stt: options.stt,
+      binOverride: options.binOverride
     });
     const token = crypto.randomBytes(32).toString('hex');
     this.ownerToken = token;
@@ -234,6 +258,7 @@ export class BrainManager {
 
     const env: NodeJS.ProcessEnv = {
       ...process.env,
+      ...(options.extraEnv ?? {}),
       FREEFALL_EXIT_WITH_APP: '1',
       FREEFALL_OWNER_TOKEN: token,
       PYTHONUNBUFFERED: '1'

@@ -8,9 +8,12 @@ import { Header } from './components/Header';
 import { LivePanel } from './components/LivePanel';
 import { ModeSwitcher } from './components/ModeSwitcher';
 import { NowTaskCard } from './components/NowTaskCard';
+import { RecentList } from './components/RecentList';
+import { SettingsWindow } from './views/SettingsWindow';
 
 export default function App() {
   const [snap, setSnap] = useState<AppSnapshot | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
   const captureRef = useRef<AudioCaptureController | null>(null);
   const playbackRef = useRef<VoicePlaybackQueue | null>(null);
   const listeningRef = useRef(false);
@@ -78,6 +81,9 @@ export default function App() {
         captureRef.current.stop();
       }
     });
+    const unsubSettings = window.freefall.onOpenSettings(() => {
+      setShowSettings(true);
+    });
 
     return () => {
       mounted = false;
@@ -85,6 +91,7 @@ export default function App() {
       unsubPtt();
       unsubVoice();
       unsubClear();
+      unsubSettings();
       captureRef.current?.stop();
       playbackRef.current?.dispose();
     };
@@ -113,9 +120,14 @@ export default function App() {
         alwaysOnTop={snap.alwaysOnTop}
         onTogglePin={() => void window.freefall.toggleAlwaysOnTop()}
         onMinimize={() => void window.freefall.minimizeToTray()}
+        onOpenSettings={() => setShowSettings((prev) => !prev)}
       />
 
       <main className="app-body">
+        {showSettings ? (
+          <SettingsWindow onClose={() => setShowSettings(false)} />
+        ) : (
+          <>
         {snap.demoMode && (
           <div className="banner demo">
             <span>Test mode active: fake:demo (no API credits used)</span>
@@ -123,9 +135,9 @@ export default function App() {
               type="button"
               className="link-btn"
               style={{ color: '#fcd34d' }}
-              onClick={() => void window.freefall.setDemoMode(false)}
+              onClick={() => setShowSettings(true)}
             >
-              Switch live
+              Configure
             </button>
           </div>
         )}
@@ -212,20 +224,12 @@ export default function App() {
           </section>
         )}
 
-        {snap.recentTasks.length > 0 && (
-          <section className="card" aria-label="Recent tasks">
-            <span className="card-label">Recent</span>
-            <div>
-              {snap.recentTasks.map((task) => (
-                <div key={String(task.taskId)} className="recent-item">
-                  <span className="recent-title" title={task.title}>
-                    {task.title}
-                  </span>
-                  <span className={`badge ${task.state}`}>{task.state}</span>
-                </div>
-              ))}
-            </div>
-          </section>
+        <RecentList
+          tasks={snap.recentTasks}
+          disabled={!connected || busy}
+          onReplay={(title) => void window.freefall.sendText(title, { replay: true })}
+        />
+          </>
         )}
       </main>
 

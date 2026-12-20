@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppSnapshot, FreefallAPI, SessionMode } from '../shared/ipcTypes';
+import type {
+  ApiKeyName,
+  AppSnapshot,
+  FreefallAPI,
+  SaveSettingsInput,
+  SessionMode
+} from '../shared/ipcTypes';
 
 const api: FreefallAPI = {
   getSnapshot: () => ipcRenderer.invoke('freefall:get-snapshot'),
@@ -55,7 +61,17 @@ const api: FreefallAPI = {
   },
   startLive: (speak: boolean) => ipcRenderer.invoke('freefall:live-start', speak),
   stopLive: () => ipcRenderer.invoke('freefall:live-stop'),
-  setLiveSpeak: (speak: boolean) => ipcRenderer.invoke('freefall:live-speak', speak)
+  setLiveSpeak: (speak: boolean) => ipcRenderer.invoke('freefall:live-speak', speak),
+  getSettings: () => ipcRenderer.invoke('freefall:get-settings'),
+  saveSettings: (input: SaveSettingsInput) => ipcRenderer.invoke('freefall:save-settings', input),
+  clearApiKey: (name: ApiKeyName) => ipcRenderer.invoke('freefall:clear-api-key', name),
+  onOpenSettings: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on('freefall:open-settings', handler);
+    return () => {
+      ipcRenderer.removeListener('freefall:open-settings', handler);
+    };
+  }
 };
 
 contextBridge.exposeInMainWorld('freefall', api);
