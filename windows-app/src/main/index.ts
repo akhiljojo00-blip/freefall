@@ -1138,8 +1138,32 @@ function stopActiveTask(reason = 'Stopped by user — you have control.'): void 
   pushSnapshot();
 }
 
+function getAppIconPath(): string | undefined {
+  const candidates = [
+    path.join(process.resourcesPath ?? '', 'icon.ico'),
+    path.join(__dirname, '../../build/icon.ico'),
+    path.join(__dirname, '../../build/icon.png')
+  ];
+  for (const candidate of candidates) {
+    try {
+      const img = nativeImage.createFromPath(candidate);
+      if (!img.isEmpty()) return candidate;
+    } catch {
+      // continue to next candidate
+    }
+  }
+  return undefined;
+}
+
 function createTrayIcon(): Electron.NativeImage {
-  // Authentic Freefall DropMark in Canopy coral-orange (#FF7246)
+  const iconPath = getAppIconPath();
+  if (iconPath) {
+    const img = nativeImage.createFromPath(iconPath);
+    if (!img.isEmpty()) {
+      return img.resize({ width: 16, height: 16 });
+    }
+  }
+  // Fallback: authentic Freefall DropMark in Canopy coral-orange (#FF7246)
   const svg = `
     <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 28 28">
       <path d="M3 3 L18.43 7.34 A9 9 0 1 1 7.34 18.43 Z" fill="#FF7246" stroke="#FFFFFF" stroke-width="1.3"/>
@@ -1314,6 +1338,7 @@ function createWindow(): void {
     x: pos.x,
     y: pos.y,
     title: 'Freefall',
+    icon: getAppIconPath(),
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -1369,6 +1394,7 @@ function openSettingsWindow(pane?: string): void {
     width: 720,
     height: 520,
     title: 'Freefall Settings',
+    icon: getAppIconPath(),
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',

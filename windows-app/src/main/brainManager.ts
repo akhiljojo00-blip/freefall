@@ -104,7 +104,17 @@ function parsePythonDirVersion(dirName: string): [number, number] | null {
   return null;
 }
 
+function isInsideAsar(p: string): boolean {
+  const lower = p.toLowerCase();
+  return lower.includes(`${path.sep}app.asar${path.sep}`) || lower.endsWith(`${path.sep}app.asar`);
+}
+
 function findRepoVenvFile(relativeParts: string[]): string | null {
+  // In packaged ASAR builds (e.g. C:\Program Files\Freefall\resources\app.asar),
+  // do NOT assume a repo-local .venv sits next to the install directory.
+  if (isInsideAsar(__dirname)) {
+    return null;
+  }
   // Check relative to compiled dist/main (windows-app/dist/main -> repo root)
   // and relative to cwd (windows-app -> repo root).
   const candidateRoots = [
@@ -113,6 +123,7 @@ function findRepoVenvFile(relativeParts: string[]): string | null {
     process.cwd()
   ];
   for (const root of candidateRoots) {
+    if (isInsideAsar(root)) continue;
     const candidate = path.join(root, '.venv', ...relativeParts);
     if (isExecutableFile(candidate)) {
       return candidate;
@@ -549,8 +560,12 @@ export class BrainManager {
 
     let spawnError: Error | null = null;
     child.on('error', (err) => {
-      spawnError = err;
-      this.pushLog(`Spawn error: ${err.message}`, options.onLog);
+      const enoent = (err as NodeJS.ErrnoException).code === 'ENOENT';
+      const msg = enoent
+        ? `Freefall brain executable not found (${resolved.command}). Install Python 3.11+ and run "pip install freefall", or set FREEFALL_BIN in Settings → General.`
+        : `Spawn error: ${err.message}`;
+      spawnError = new Error(msg);
+      this.pushLog(msg, options.onLog);
     });
 
     this.attachLineReader(child.stdout, '', options.onLog);

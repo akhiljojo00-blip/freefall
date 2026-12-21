@@ -919,6 +919,14 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
                           {diag?.brainBinSource ? ` (${diag.brainBinSource})` : ''}
                         </span>
                       </div>
+                      {(!diag?.brainBinPath || snap?.connection === 'error') &&
+                        diag?.brainBinSource === 'python-fallback' && (
+                          <div className="live-error" style={{ marginTop: 4 }}>
+                            Freefall brain not found. Install Python 3.11+ and run{' '}
+                            <span className="mono">pip install freefall</span>, or set a custom{' '}
+                            <span className="mono">FREEFALL_BIN</span> path in Settings → General.
+                          </div>
+                        )}
                       {diag?.pythonPath && (
                         <div className="diag-row">
                           <span className="diag-key">Python runtime</span>
