@@ -1,7 +1,11 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import type {
+  ActionSpeed,
   ApiKeyName,
   AppSnapshot,
+  CaptureQuality,
+  CaptureScope,
+  LiveProviderId,
   LocalSpeechModelId,
   ProviderPreset,
   PublicSettings,
@@ -113,6 +117,11 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
   const [providerPreset, setProviderPreset] = useState<ProviderPreset>('fake:demo');
   const [providerModel, setProviderModel] = useState('');
   const [stt, setStt] = useState('whisper:small');
+  const [sttLanguage, setSttLanguage] = useState('');
+  const [liveProvider, setLiveProvider] = useState<LiveProviderId>('interactions:gemini-live-duplex-1');
+  const [captureScope, setCaptureScope] = useState<CaptureScope>('screen');
+  const [captureQuality, setCaptureQuality] = useState<CaptureQuality>('balanced');
+  const [actionSpeed, setActionSpeed] = useState<ActionSpeed>('balanced');
   const [freefallBin, setFreefallBin] = useState('');
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState('http://127.0.0.1:11434/v1');
   const [autoApproveSafeKeys, setAutoApproveSafeKeys] = useState(false);
@@ -133,6 +142,11 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
     setProviderPreset(loaded.providerPreset);
     setProviderModel(loaded.providerModel);
     setStt(loaded.stt);
+    setSttLanguage(loaded.sttLanguage || '');
+    setLiveProvider(loaded.liveProvider || 'interactions:gemini-live-duplex-1');
+    setCaptureScope(loaded.captureScope || 'screen');
+    setCaptureQuality(loaded.captureQuality || 'balanced');
+    setActionSpeed(loaded.actionSpeed || 'balanced');
     setFreefallBin(loaded.freefallBin);
     setOllamaBaseUrl(loaded.ollamaBaseUrl);
     setAutoApproveSafeKeys(loaded.autoApproveSafeKeys === true);
@@ -193,6 +207,11 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
         providerPreset,
         providerModel,
         stt,
+        sttLanguage,
+        liveProvider,
+        captureScope,
+        captureQuality,
+        actionSpeed,
         freefallBin,
         ollamaBaseUrl,
         autoApproveSafeKeys,
@@ -396,6 +415,48 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
                   </div>
 
                   <div className="group-card">
+                    <span className="group-title">Speed engine & capture</span>
+                    <label className="field">
+                      <span className="field-label">Capture scope</span>
+                      <select
+                        className="field-input"
+                        value={captureScope}
+                        onChange={(e) => setCaptureScope(e.target.value as CaptureScope)}
+                      >
+                        <option value="screen">Full primary screen</option>
+                        <option value="window">Active window only (lower tokens)</option>
+                      </select>
+                      <span className="field-help">
+                        Only changed frames are sent during active tasks; 0 frames are sent while idle.
+                      </span>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">Capture quality</span>
+                      <select
+                        className="field-input"
+                        value={captureQuality}
+                        onChange={(e) => setCaptureQuality(e.target.value as CaptureQuality)}
+                      >
+                        <option value="fast">Fast / Low Cost (960px, JPEG Q60)</option>
+                        <option value="balanced">Balanced (1280px, JPEG Q70)</option>
+                        <option value="sharp">Sharp (1920px, JPEG Q80)</option>
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">Action speed</span>
+                      <select
+                        className="field-input"
+                        value={actionSpeed}
+                        onChange={(e) => setActionSpeed(e.target.value as ActionSpeed)}
+                      >
+                        <option value="watch">Watch &amp; Learn (deliberate pace)</option>
+                        <option value="balanced">Balanced (default)</option>
+                        <option value="fast">Fast (minimal delay)</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="group-card">
                     <span className="group-title">Brain binary</span>
                     <label className="field">
                       <span className="field-label">Custom FREEFALL_BIN path</span>
@@ -433,16 +494,59 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
                       </select>
                     </label>
                     {providerPreset !== 'fake:demo' && (
-                      <label className="field">
-                        <span className="field-label">Model override</span>
-                        <input
-                          className="field-input mono"
-                          type="text"
-                          value={providerModel}
-                          onChange={(e) => setProviderModel(e.target.value)}
-                          placeholder={MODEL_PLACEHOLDERS[providerPreset]}
-                        />
-                      </label>
+                      <>
+                        <label className="field">
+                          <span className="field-label">Model override</span>
+                          <input
+                            className="field-input mono"
+                            type="text"
+                            value={providerModel}
+                            onChange={(e) => setProviderModel(e.target.value)}
+                            placeholder={MODEL_PLACEHOLDERS[providerPreset]}
+                          />
+                        </label>
+                        {providerPreset === 'gemini' && (
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => setProviderModel('gemini:gemini-3.8-flash')}
+                            >
+                              gemini-3.8-flash (Free Tier)
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => setProviderModel('gemini:gemini-3.5-flash-lite')}
+                            >
+                              gemini-3.5-flash-lite (Fastest)
+                            </button>
+                          </div>
+                        )}
+                        {providerPreset === 'openrouter' && (
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => setProviderModel('openrouter:openrouter/free')}
+                            >
+                              openrouter/free ($0 rotating)
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => setProviderModel('openrouter:openai/gpt-4o-mini')}
+                            >
+                              openai/gpt-4o-mini (paid)
+                            </button>
+                          </div>
+                        )}
+                        {(providerPreset === 'gemini' || providerPreset === 'openrouter') && (
+                          <span className="field-help">
+                            Free-tier note: avoid sharing password fields or banking screens with hosted free tiers.
+                          </span>
+                        )}
+                      </>
                     )}
                     {providerPreset === 'ollama' && (
                       <label className="field">
@@ -497,16 +601,37 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
                     <label className="field">
                       <span className="field-label">Transcription engine</span>
                       <select className="field-input" value={stt} onChange={(e) => setStt(e.target.value)}>
-                        <option value="whisper:small">whisper:small (local, recommended)</option>
-                        <option value="whisper:turbo">whisper:turbo (local, fast)</option>
-                        <option value="parakeet:v3">parakeet:v3 (local)</option>
-                        <option value="canary:180m-flash">canary:180m-flash (local)</option>
+                        <option value="whisper:small">whisper:small (local, ~23s on CPU)</option>
+                        <option value="whisper:turbo">whisper:turbo (local, faster)</option>
+                        <option value="parakeet:v3">parakeet:v3 (local — check upstream availability)</option>
+                        <option value="canary:180m-flash">canary:180m-flash (local — check upstream availability)</option>
                         <option value="hosted">hosted (cloud STT)</option>
                         <option value="off">off</option>
                       </select>
                       <span className="field-help">
                         Audio is captured in 24 kHz mono PCM16 only while Push-to-Talk or Live mode is active.
                       </span>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">Voice language (--stt-language)</span>
+                      <select
+                        className="field-input"
+                        value={sttLanguage}
+                        onChange={(e) => setSttLanguage(e.target.value)}
+                      >
+                        <option value="">Auto-detect</option>
+                        <option value="en">English (en)</option>
+                        <option value="hi">Hindi (hi)</option>
+                        <option value="es">Spanish (es)</option>
+                        <option value="fr">French (fr)</option>
+                        <option value="de">German (de)</option>
+                        <option value="pt-BR">Portuguese - Brazil (pt-BR)</option>
+                        <option value="ar">Arabic (ar)</option>
+                        <option value="zh">Chinese (zh)</option>
+                        <option value="ja">Japanese (ja)</option>
+                        <option value="ko">Korean (ko)</option>
+                        <option value="ru">Russian (ru)</option>
+                      </select>
                     </label>
 
                     {isLocalModelId(stt) && (
@@ -604,7 +729,25 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
                   </div>
 
                   <div className="group-card">
-                    <span className="group-title">Live voice</span>
+                    <span className="group-title">Live voice (recommended: Fast / Real-time)</span>
+                    <label className="field">
+                      <span className="field-label">Live provider</span>
+                      <select
+                        className="field-input"
+                        value={liveProvider}
+                        onChange={(e) => setLiveProvider(e.target.value as LiveProviderId)}
+                      >
+                        <option value="interactions:gemini-live-duplex-1">
+                          Gemini Live Duplex (interactions:gemini-live-duplex-1 — Fast / Real-time, barge-in)
+                        </option>
+                        <option value="gemini-live:gemini-live-1">
+                          Gemini Live (gemini-live:gemini-live-1)
+                        </option>
+                      </select>
+                      <span className="field-help">
+                        Full-duplex voice + vision with zero CPU Whisper delay. Uses your Gemini API key.
+                      </span>
+                    </label>
                     <div className="settings-row">
                       <div>
                         <div className="field-label">Spoken Live replies</div>

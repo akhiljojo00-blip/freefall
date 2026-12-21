@@ -418,6 +418,16 @@ function CompanionApp() {
               >
                 {copiedError ? 'Copied' : 'Copy Error'}
               </button>
+              {snap.lastError.action?.kind === 'open-models' && (
+                <button
+                  type="button"
+                  className="link-btn banner-action-btn"
+                  style={{ color: 'var(--canopy-hi)', fontWeight: 600 }}
+                  onClick={() => void window.freefall.openSettingsWindow('models')}
+                >
+                  {snap.lastError.action.label}
+                </button>
+              )}
               <button
                 type="button"
                 className="link-btn banner-action-btn"

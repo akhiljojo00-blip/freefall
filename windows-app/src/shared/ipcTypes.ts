@@ -1,5 +1,10 @@
 export type SessionMode = 'dry-run' | 'guide' | 'background' | 'drive';
 
+export type CaptureScope = 'screen' | 'window';
+export type CaptureQuality = 'fast' | 'balanced' | 'sharp';
+export type ActionSpeed = 'watch' | 'balanced' | 'fast';
+export type LiveProviderId = 'interactions:gemini-live-duplex-1' | 'gemini-live:gemini-live-1';
+
 export type ProviderPreset = 'fake:demo' | 'gemini' | 'openrouter' | 'ollama';
 
 export type ApiKeyName = 'gemini' | 'openrouter' | 'openai';
@@ -30,6 +35,11 @@ export interface PublicSettings {
   providerPreset: ProviderPreset;
   providerModel: string;
   stt: string;
+  sttLanguage: string;
+  liveProvider: LiveProviderId;
+  captureScope: CaptureScope;
+  captureQuality: CaptureQuality;
+  actionSpeed: ActionSpeed;
   freefallBin: string;
   ollamaBaseUrl: string;
   autoApproveSafeKeys: boolean;
@@ -41,6 +51,11 @@ export interface SaveSettingsInput {
   providerPreset: ProviderPreset;
   providerModel: string;
   stt: string;
+  sttLanguage?: string;
+  liveProvider?: LiveProviderId;
+  captureScope?: CaptureScope;
+  captureQuality?: CaptureQuality;
+  actionSpeed?: ActionSpeed;
   freefallBin: string;
   ollamaBaseUrl: string;
   autoApproveSafeKeys?: boolean;
@@ -121,6 +136,10 @@ export interface AppErrorBanner {
   code: string;
   message: string;
   at: number;
+  action?: {
+    label: string;
+    kind: 'open-models';
+  };
 }
 
 export interface BrainInfo {

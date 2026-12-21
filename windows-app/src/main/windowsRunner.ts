@@ -1,5 +1,12 @@
 import { ChildProcess, execFile, spawn } from 'node:child_process';
+import type { ActionSpeed } from '../shared/ipcTypes';
 import { resolvePythonExecutable } from './brainManager';
+
+export const ACTION_SPEED_DELAY_MS: Record<ActionSpeed, number> = {
+  watch: 450,
+  balanced: 120,
+  fast: 0
+};
 
 export interface WindowsExecResult {
   ok: boolean;
@@ -301,7 +308,8 @@ export class WindowsRunner {
   async execute(
     line: string,
     geometry: WindowsGeometry,
-    binOverride?: string
+    binOverride?: string,
+    actionSpeed: ActionSpeed = 'balanced'
   ): Promise<WindowsExecResult> {
     if (this.aborted) {
       return {
@@ -309,6 +317,17 @@ export class WindowsRunner {
         error: 'Aborted by user stop shortcut.',
         observed: { via: 'hid-events' }
       };
+    }
+    const paceMs = ACTION_SPEED_DELAY_MS[actionSpeed] ?? ACTION_SPEED_DELAY_MS.balanced;
+    if (paceMs > 0 && !/^\s*wait\b/i.test(line)) {
+      await new Promise((r) => setTimeout(r, paceMs));
+      if (this.aborted) {
+        return {
+          ok: false,
+          error: 'Aborted by user stop shortcut.',
+          observed: { via: 'hid-events' }
+        };
+      }
     }
 
     let child: ChildProcess;

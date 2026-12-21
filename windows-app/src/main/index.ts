@@ -32,6 +32,7 @@ import {
   SpeechModelsStatus
 } from '../shared/ipcTypes';
 import { BrainManager } from './brainManager';
+import { classifyProviderError } from './errorClassifier';
 import { LogRingBuffer, redactSecrets } from './logRedactor';
 import type { DisplayInfo } from './protocol';
 import { ScreenCaptureService } from './screenCapture';
@@ -169,10 +170,13 @@ function appendLog(line: string): void {
 }
 
 function setLastError(code: string, message: string): void {
+  const sanitized = sanitizeText(message).slice(0, 500);
+  const classified = classifyProviderError(code, sanitized);
   state.lastError = {
     code,
-    message: sanitizeText(message).slice(0, 500),
-    at: Date.now()
+    message: classified.message,
+    at: Date.now(),
+    ...(classified.action ? { action: classified.action } : {})
   };
 }
 
@@ -607,7 +611,9 @@ const wsClient = new FreefallWsClient({
             })
       : getPhysicalDisplayRect(matchedDisplay);
 
-    const binOverride = settingsStore?.getPublicSettings().freefallBin || undefined;
+    const pubSettings = settingsStore?.getPublicSettings();
+    const binOverride = pubSettings?.freefallBin || undefined;
+    const actionSpeed = pubSettings?.actionSpeed ?? 'balanced';
     const res = await windowsRunner.execute(
       cmd.line,
       {
@@ -620,7 +626,8 @@ const wsClient = new FreefallWsClient({
         scale: 1,
         display: 1
       },
-      binOverride
+      binOverride,
+      actionSpeed
     );
 
     upsertCommandStep({
@@ -949,12 +956,21 @@ async function startAndConnect(): Promise<{ ok: boolean; error?: string }> {
       ? settingsStore.getResolvedBrainConfig()
       : {
           demoMode: state.demoMode,
-          provider: state.demoMode ? 'fake:demo' : 'gemini:gemini-2.5-flash',
+          provider: state.demoMode ? 'fake:demo' : 'gemini:gemini-3.8-flash',
           decider: 'local',
           stt: undefined,
+          sttLanguage: undefined,
+          liveProvider: 'interactions:gemini-live-duplex-1' as const,
+          captureScope: 'screen' as const,
+          captureQuality: 'balanced' as const,
+          actionSpeed: 'balanced' as const,
           binOverride: undefined,
           extraEnv: {}
         };
+    capture.configure({
+      scope: resolvedCfg.captureScope,
+      quality: resolvedCfg.captureQuality
+    });
     syncLogSecrets();
     state.demoMode = resolvedCfg.demoMode;
     if (state.demoMode && state.mode === 'drive') {
@@ -977,6 +993,7 @@ async function startAndConnect(): Promise<{ ok: boolean; error?: string }> {
         provider: resolvedCfg.provider,
         decider: resolvedCfg.decider,
         stt: resolvedCfg.stt,
+        sttLanguage: resolvedCfg.sttLanguage,
         binOverride: resolvedCfg.binOverride,
         extraEnv: resolvedCfg.extraEnv,
         onLog: (line) => {
@@ -1730,7 +1747,8 @@ function registerIpc(): void {
       speak: wantSpeak,
       transcript: []
     };
-    wsClient.sendLiveStart({ speak: wantSpeak });
+    const liveProvider = settingsStore?.getPublicSettings().liveProvider;
+    wsClient.sendLiveStart({ provider: liveProvider, speak: wantSpeak });
     pushSnapshot();
   });
 
@@ -1821,16 +1839,7 @@ async function maybeAutoSwitchSttOnStartup(): Promise<void> {
     const current = settingsStore.getPublicSettings();
     const status = await speechModels.status(current.freefallBin || undefined);
     cachedSpeechStatus = status;
-    if (
-      current.stt === 'parakeet:v3' &&
-      status.models['parakeet:v3'] === 'missing' &&
-      status.models['whisper:small'] === 'ready'
-    ) {
-      const updated = settingsStore.setStt('whisper:small');
-      appendLog('[startup] Auto-switched STT from missing parakeet:v3 to ready whisper:small.');
-      emitSettingsUpdated(updated);
-      pushSnapshot();
-    }
+    // Do NOT auto-switch the user's selected STT model; only probe and cache status.
   } catch (err) {
     const msg = sanitizeText(err instanceof Error ? err.message : String(err));
     appendLog(`[startup] Speech model status probe failed: ${msg}`);

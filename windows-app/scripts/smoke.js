@@ -8,10 +8,16 @@ const path = require('node:path');
 const { execFileSync, execSync } = require('node:child_process');
 const WebSocket = require('ws');
 
-const { BrainManager, resolvePythonExecutable } = require('../dist/main/brainManager');
+const { BrainManager, resolveBrainCommand, resolvePythonExecutable } = require('../dist/main/brainManager');
 const { FreefallWsClient } = require('../dist/main/wsClient');
-const { WindowsRunner } = require('../dist/main/windowsRunner');
+const { WindowsRunner, ACTION_SPEED_DELAY_MS } = require('../dist/main/windowsRunner');
 const { redactSecrets, LogRingBuffer } = require('../dist/main/logRedactor');
+const { classifyProviderError } = require('../dist/main/errorClassifier');
+const {
+  CAPTURE_QUALITY_PRESETS,
+  frameSignature,
+  shouldSendFrame
+} = require('../dist/main/screenCapture');
 const {
   MEDIA_HEADER_BYTES,
   MEDIA_KIND_SCREEN_FRAME,
@@ -631,6 +637,48 @@ async function run() {
   await testWsClientWireEnvelopes(protocolSchema);
   testRedactSecrets();
   await testWindowsRunner();
+
+  // Phase 1: Frame dedupe, capture/speed presets, 402/429/401 classifier, and --stt-language validation
+  const bufA = Buffer.alloc(1024, 0x11);
+  const bufB = Buffer.alloc(1024, 0x22);
+  const sigA = frameSignature(bufA);
+  const sigB = frameSignature(bufB);
+  assert.equal(shouldSendFrame(null, sigA, 0, 1000), true, 'First frame must always send');
+  assert.equal(shouldSendFrame(sigA, sigA, 1000, 2000, 4000), false, 'Identical frame within heartbeat must skip');
+  assert.equal(shouldSendFrame(sigA, sigA, 1000, 5000, 4000), true, 'Identical frame at heartbeat must send');
+  assert.equal(shouldSendFrame(sigA, sigB, 1000, 1500, 4000), true, 'Changed frame must send immediately');
+  assert.equal(CAPTURE_QUALITY_PRESETS.fast.maxEdge, 960);
+  assert.equal(CAPTURE_QUALITY_PRESETS.balanced.maxEdge, 1280);
+  assert.equal(CAPTURE_QUALITY_PRESETS.sharp.maxEdge, 1920);
+  assert.ok(ACTION_SPEED_DELAY_MS.watch > ACTION_SPEED_DELAY_MS.balanced);
+  assert.equal(ACTION_SPEED_DELAY_MS.fast, 0);
+
+  const err402 = classifyProviderError('error', 'HTTP 402: insufficient credits');
+  assert.equal(err402.action?.kind, 'open-models');
+  assert.match(err402.message, /credit|budget/i);
+  const err429 = classifyProviderError('error', 'HTTP 429 rate limit exceeded');
+  assert.equal(err429.action?.kind, 'open-models');
+  const err401 = classifyProviderError('missing_key', 'No API key');
+  assert.equal(err401.action?.kind, 'open-models');
+
+  const cmdWithLang = resolveBrainCommand({
+    host: HOST,
+    port: PORT,
+    demoMode: false,
+    provider: 'gemini:gemini-3.8-flash',
+    stt: 'whisper:small',
+    sttLanguage: 'hi'
+  });
+  assert.ok(cmdWithLang.args.includes('--stt-language') && cmdWithLang.args.includes('hi'));
+  assert.throws(() =>
+    resolveBrainCommand({
+      host: HOST,
+      port: PORT,
+      demoMode: false,
+      sttLanguage: '--evil'
+    })
+  );
+  console.log('[smoke] Phase 1 frame dedupe, presets, 402/429/401 classifier, & --stt-language checks passed');
 
   const preExistingPids = new Set(process.platform === 'win32' ? getWindowsStrayPids() : []);
 

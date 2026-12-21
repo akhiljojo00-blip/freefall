@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import type {
+  ActionSpeed,
   ApiKeyName,
+  CaptureQuality,
+  CaptureScope,
+  LiveProviderId,
   ProviderPreset,
   PublicSettings,
   SaveSettingsInput
@@ -13,6 +17,11 @@ interface StoredConfig {
   providerPreset: ProviderPreset;
   providerModel: string;
   stt: string;
+  sttLanguage: string;
+  liveProvider: LiveProviderId;
+  captureScope: CaptureScope;
+  captureQuality: CaptureQuality;
+  actionSpeed: ActionSpeed;
   freefallBin: string;
   ollamaBaseUrl: string;
   autoApproveSafeKeys: boolean;
@@ -26,10 +35,24 @@ const DEFAULT_CONFIG: StoredConfig = {
   providerPreset: process.env.FREEFALL_DEMO === '0' ? 'gemini' : 'fake:demo',
   providerModel: '',
   stt: 'whisper:small',
+  sttLanguage: '',
+  liveProvider: 'interactions:gemini-live-duplex-1',
+  captureScope: 'screen',
+  captureQuality: 'balanced',
+  actionSpeed: 'balanced',
   freefallBin: '',
   ollamaBaseUrl: 'http://127.0.0.1:11434/v1',
   autoApproveSafeKeys: false
 };
+
+const ALLOWED_CAPTURE_SCOPES: readonly CaptureScope[] = ['screen', 'window'];
+const ALLOWED_CAPTURE_QUALITIES: readonly CaptureQuality[] = ['fast', 'balanced', 'sharp'];
+const ALLOWED_ACTION_SPEEDS: readonly ActionSpeed[] = ['watch', 'balanced', 'fast'];
+const ALLOWED_LIVE_PROVIDERS: readonly LiveProviderId[] = [
+  'interactions:gemini-live-duplex-1',
+  'gemini-live:gemini-live-1'
+];
+const STT_LANGUAGE_PATTERN = /^(|[a-z]{2,3}(-[A-Za-z]{2})?)$/;
 
 const KEY_ENV_MAP: Record<ApiKeyName, string> = {
   gemini: 'GEMINI_API_KEY',
@@ -41,8 +64,8 @@ const API_KEY_NAMES: readonly ApiKeyName[] = ['gemini', 'openrouter', 'openai'];
 
 export const DEFAULT_MODELS: Record<ProviderPreset, string> = {
   'fake:demo': 'fake:demo',
-  gemini: 'gemini:gemini-2.5-flash',
-  openrouter: 'openrouter:openai/gpt-4o-mini',
+  gemini: 'gemini:gemini-3.8-flash',
+  openrouter: 'openrouter:openrouter/free',
   ollama: 'ollama:llama3.2-vision'
 };
 
@@ -246,6 +269,19 @@ export class SettingsStore {
       providerPreset: this.config.providerPreset,
       providerModel: this.config.providerModel,
       stt: this.config.stt,
+      sttLanguage: this.config.sttLanguage || '',
+      liveProvider: ALLOWED_LIVE_PROVIDERS.includes(this.config.liveProvider)
+        ? this.config.liveProvider
+        : DEFAULT_CONFIG.liveProvider,
+      captureScope: ALLOWED_CAPTURE_SCOPES.includes(this.config.captureScope)
+        ? this.config.captureScope
+        : DEFAULT_CONFIG.captureScope,
+      captureQuality: ALLOWED_CAPTURE_QUALITIES.includes(this.config.captureQuality)
+        ? this.config.captureQuality
+        : DEFAULT_CONFIG.captureQuality,
+      actionSpeed: ALLOWED_ACTION_SPEEDS.includes(this.config.actionSpeed)
+        ? this.config.actionSpeed
+        : DEFAULT_CONFIG.actionSpeed,
       freefallBin: this.config.freefallBin,
       ollamaBaseUrl: this.config.ollamaBaseUrl,
       autoApproveSafeKeys: this.config.autoApproveSafeKeys === true,
@@ -354,10 +390,47 @@ export class SettingsStore {
       throw new Error('autoApproveSafeKeys must be a boolean.');
     }
 
+    const sttLanguage =
+      input.sttLanguage !== undefined
+        ? input.sttLanguage.trim()
+        : this.config.sttLanguage || '';
+    if (typeof sttLanguage !== 'string' || !STT_LANGUAGE_PATTERN.test(sttLanguage)) {
+      throw new Error(`Invalid STT language code: ${String(input.sttLanguage)}`);
+    }
+
+    const liveProvider =
+      input.liveProvider !== undefined ? input.liveProvider : this.config.liveProvider;
+    if (!ALLOWED_LIVE_PROVIDERS.includes(liveProvider)) {
+      throw new Error(`Unsupported Live provider: ${String(liveProvider)}`);
+    }
+
+    const captureScope =
+      input.captureScope !== undefined ? input.captureScope : this.config.captureScope;
+    if (!ALLOWED_CAPTURE_SCOPES.includes(captureScope)) {
+      throw new Error(`Unsupported capture scope: ${String(captureScope)}`);
+    }
+
+    const captureQuality =
+      input.captureQuality !== undefined ? input.captureQuality : this.config.captureQuality;
+    if (!ALLOWED_CAPTURE_QUALITIES.includes(captureQuality)) {
+      throw new Error(`Unsupported capture quality: ${String(captureQuality)}`);
+    }
+
+    const actionSpeed =
+      input.actionSpeed !== undefined ? input.actionSpeed : this.config.actionSpeed;
+    if (!ALLOWED_ACTION_SPEEDS.includes(actionSpeed)) {
+      throw new Error(`Unsupported action speed: ${String(actionSpeed)}`);
+    }
+
     const nextConfig: StoredConfig = {
       providerPreset: input.providerPreset,
       providerModel,
       stt,
+      sttLanguage,
+      liveProvider,
+      captureScope,
+      captureQuality,
+      actionSpeed,
       freefallBin,
       ollamaBaseUrl,
       autoApproveSafeKeys:
@@ -393,6 +466,11 @@ export class SettingsStore {
     provider: string;
     decider: string;
     stt?: string;
+    sttLanguage?: string;
+    liveProvider: LiveProviderId;
+    captureScope: CaptureScope;
+    captureQuality: CaptureQuality;
+    actionSpeed: ActionSpeed;
     binOverride?: string;
     extraEnv: Record<string, string>;
   } {
@@ -431,11 +509,17 @@ export class SettingsStore {
       extraEnv.FREEFALL_OLLAMA_BASE_URL = this.config.ollamaBaseUrl.trim();
     }
 
+    const pub = this.getPublicSettings();
     return {
       demoMode,
       provider,
       decider,
       stt,
+      sttLanguage: pub.sttLanguage || undefined,
+      liveProvider: pub.liveProvider,
+      captureScope: pub.captureScope,
+      captureQuality: pub.captureQuality,
+      actionSpeed: pub.actionSpeed,
       binOverride: this.config.freefallBin.trim() || undefined,
       extraEnv
     };

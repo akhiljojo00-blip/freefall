@@ -36,7 +36,7 @@ export function LivePanel({
         : live.provider
           ? `Connected to ${live.provider}`
           : 'Listening and watching'
-    : 'Talk while it watches and plans';
+    : 'Fast real-time Gemini Live voice + screen';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

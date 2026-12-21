@@ -12,6 +12,7 @@ export interface BrainLaunchOptions {
   provider?: string;
   decider?: string;
   stt?: string;
+  sttLanguage?: string;
   binOverride?: string;
   extraEnv?: Record<string, string>;
   onLog?: (line: string) => void;
@@ -266,6 +267,7 @@ export function resolveBrainCommand(options: {
   provider?: string;
   decider?: string;
   stt?: string;
+  sttLanguage?: string;
   binOverride?: string;
 }): ResolvedBrainCommand {
   if (/[\0\r\n]/.test(options.host) || options.host.startsWith('-')) {
@@ -305,6 +307,12 @@ export function resolveBrainCommand(options: {
       throw new Error('Invalid STT argument.');
     }
     serveArgs.push('--stt', options.stt);
+  }
+  if (options.sttLanguage) {
+    if (!/^[a-z]{2,3}(-[A-Za-z]{2})?$/.test(options.sttLanguage)) {
+      throw new Error('Invalid STT language code.');
+    }
+    serveArgs.push('--stt-language', options.sttLanguage);
   }
 
   const exe = resolveFreefallExecutable(options.binOverride);
@@ -512,6 +520,7 @@ export class BrainManager {
       provider: options.provider,
       decider: options.decider,
       stt: options.stt,
+      sttLanguage: options.sttLanguage,
       binOverride: options.binOverride
     });
     const pythonPath = resolvePythonExecutable(options.binOverride);
