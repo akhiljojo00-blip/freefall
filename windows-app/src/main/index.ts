@@ -1384,21 +1384,31 @@ function registerMediaPermissionHandlers(): void {
   mediaPermissionHandlersRegistered = true;
 }
 
-const SAFE_OPEN_APPS = new Map<string, string>([
-  ['notepad', 'notepad.exe'],
-  ['calc', 'calc.exe'],
-  ['calculator', 'calc.exe'],
-  ['paint', 'mspaint.exe'],
-  ['mspaint', 'mspaint.exe'],
-  ['explorer', 'explorer.exe']
+const SAFE_OPEN_APPS = new Map<string, { exe: string; args: string[] }>([
+  ['notepad', { exe: 'notepad.exe', args: [] }],
+  ['calc', { exe: 'calc.exe', args: [] }],
+  ['calculator', { exe: 'calc.exe', args: [] }],
+  ['paint', { exe: 'mspaint.exe', args: [] }],
+  ['mspaint', { exe: 'mspaint.exe', args: [] }],
+  ['explorer', { exe: 'explorer.exe', args: [] }],
+  ['chrome', { exe: 'chrome.exe', args: [] }],
+  ['edge', { exe: 'msedge.exe', args: [] }],
+  ['msedge', { exe: 'msedge.exe', args: [] }],
+  ['code', { exe: 'cmd.exe', args: ['/d', '/s', '/c', 'code'] }],
+  ['vscode', { exe: 'cmd.exe', args: ['/d', '/s', '/c', 'code'] }],
+  ['cmd', { exe: 'cmd.exe', args: [] }],
+  ['powershell', { exe: 'powershell.exe', args: [] }],
+  ['terminal', { exe: 'wt.exe', args: [] }],
+  ['wt', { exe: 'wt.exe', args: [] }],
+  ['taskmgr', { exe: 'taskmgr.exe', args: [] }]
 ]);
 
 function tryHandleOpenCommand(line: string): { ok: boolean; error?: string; observed?: Record<string, unknown> } | null {
   const match = /^open\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(line.trim());
   if (!match) return null;
   const target = (match[1] ?? match[2] ?? match[3] ?? '').trim().toLowerCase();
-  const exe = SAFE_OPEN_APPS.get(target);
-  if (!exe) {
+  const entry = SAFE_OPEN_APPS.get(target);
+  if (!entry) {
     return {
       ok: false,
       error: `open "${target}" is not in the safe Windows app allowlist (${[...SAFE_OPEN_APPS.keys()].join(', ')}).`,
@@ -1406,13 +1416,13 @@ function tryHandleOpenCommand(line: string): { ok: boolean; error?: string; obse
     };
   }
   try {
-    const child = spawn(exe, [], { detached: true, stdio: 'ignore' });
+    const child = spawn(entry.exe, entry.args, { detached: true, stdio: 'ignore' });
     child.unref();
-    return { ok: true, observed: { via: 'hid-events', line, app: exe } };
+    return { ok: true, observed: { via: 'hid-events', line, app: entry.exe } };
   } catch (err) {
     return {
       ok: false,
-      error: `Failed to launch ${exe}: ${err instanceof Error ? err.message : String(err)}`,
+      error: `Failed to launch ${entry.exe}: ${err instanceof Error ? err.message : String(err)}`,
       observed: { via: 'hid-events', line }
     };
   }

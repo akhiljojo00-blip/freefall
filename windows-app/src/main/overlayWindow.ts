@@ -245,7 +245,7 @@ export class OverlayWindowManager {
     win.webContents.on('will-navigate', (event) => {
       event.preventDefault();
     });
-    win.setIgnoreMouseEvents(true, { forward: true });
+    win.setIgnoreMouseEvents(true);
     win.setAlwaysOnTop(true, 'screen-saver');
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 

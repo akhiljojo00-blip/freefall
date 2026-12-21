@@ -10,7 +10,12 @@ const WebSocket = require('ws');
 
 const { BrainManager, resolveBrainCommand, resolvePythonExecutable } = require('../dist/main/brainManager');
 const { FreefallWsClient } = require('../dist/main/wsClient');
-const { WindowsRunner, ACTION_SPEED_DELAY_MS } = require('../dist/main/windowsRunner');
+const {
+  WindowsRunner,
+  ACTION_SPEED_DELAY_MS,
+  ACTION_SPEED_GLIDE_MS,
+  normalizeVirtualDeskCoord
+} = require('../dist/main/windowsRunner');
 const { redactSecrets, LogRingBuffer } = require('../dist/main/logRedactor');
 const { classifyProviderError } = require('../dist/main/errorClassifier');
 const { extractTransientStatus, getFallbackModel } = require('../dist/main/modelFallback');
@@ -857,6 +862,39 @@ async function run() {
   assert.match(err503.message, /503|overloaded/i);
 
   console.log('[smoke] 503/429 session-scoped model fallback checks passed');
+
+  // Phase 4: Zero-lag overlay (no WH_MOUSE_LL forward), DPI virtual-desk normalization, glide, & safe open allowlist
+  const overlaySrc = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'main', 'overlayWindow.ts'), 'utf8');
+  assert.ok(overlaySrc.includes('setIgnoreMouseEvents(true)'), 'Expected overlayWindow.ts to call setIgnoreMouseEvents(true)');
+  assert.ok(!overlaySrc.includes('forward: true'), 'overlayWindow.ts must NOT pass { forward: true } (causes global WH_MOUSE_LL lag)');
+
+  assert.deepEqual(
+    normalizeVirtualDeskCoord(0, 0, { left: 0, top: 0, width: 1920, height: 1080 }),
+    { nx: 0, ny: 0 }
+  );
+  assert.deepEqual(
+    normalizeVirtualDeskCoord(1919, 1079, { left: 0, top: 0, width: 1920, height: 1080 }),
+    { nx: 65535, ny: 65535 }
+  );
+  assert.deepEqual(
+    normalizeVirtualDeskCoord(-1920, 0, { left: -1920, top: 0, width: 3840, height: 1080 }),
+    { nx: 0, ny: 0 }
+  );
+  assert.deepEqual(
+    normalizeVirtualDeskCoord(-5000, 99999, { left: 0, top: 0, width: 1920, height: 1080 }),
+    { nx: 0, ny: 65535 }
+  );
+  assert.equal(ACTION_SPEED_GLIDE_MS.watch, 180);
+  assert.equal(ACTION_SPEED_GLIDE_MS.balanced, 60);
+  assert.equal(ACTION_SPEED_GLIDE_MS.fast, 0);
+
+  const indexSrc = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8');
+  for (const appName of ['notepad', 'calc', 'paint', 'explorer', 'chrome', 'edge', 'code', 'cmd', 'powershell', 'terminal', 'taskmgr']) {
+    assert.ok(indexSrc.includes(`['${appName}'`), `Expected SAFE_OPEN_APPS to include ${appName}`);
+  }
+  assert.ok(!/shell\s*:\s*true/.test(indexSrc), 'index.ts must never use shell: true');
+
+  console.log('[smoke] Phase 4 zero-lag overlay, DPI 0..65535 normalization, glide, & safe open allowlist checks passed');
 
   const preExistingPids = new Set(process.platform === 'win32' ? getWindowsStrayPids() : []);
 
