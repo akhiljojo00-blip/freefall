@@ -16,10 +16,20 @@ export function ConsentModal({ confirm, onReply }: ConsentModalProps) {
       const left = Math.max(0, Math.ceil(confirm.countdownS - (Date.now() - confirm.receivedAt) / 1000));
       setRemaining(left);
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onReply(confirm.confirmId, false);
+      }
+    };
     update();
     const timer = setInterval(update, 250);
-    return () => clearInterval(timer);
-  }, [confirm.confirmId, confirm.countdownS, confirm.receivedAt]);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [confirm.confirmId, confirm.countdownS, confirm.receivedAt, onReply]);
 
   return (
     <div

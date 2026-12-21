@@ -107,18 +107,33 @@ export function resolveBrainCommand(options: {
     serveArgs.push('--provider', 'fake:demo', '--decider', 'local');
   } else {
     if (options.provider) {
+      if (options.provider.startsWith('-') || /[\0\r\n]/.test(options.provider)) {
+        throw new Error('Invalid provider argument.');
+      }
       serveArgs.push('--provider', options.provider);
     }
     if (options.decider) {
+      if (options.decider.startsWith('-') || /[\0\r\n]/.test(options.decider)) {
+        throw new Error('Invalid decider argument.');
+      }
       serveArgs.push('--decider', options.decider);
     }
   }
   if (options.stt) {
+    if (options.stt.startsWith('-') || /[\0\r\n]/.test(options.stt)) {
+      throw new Error('Invalid STT argument.');
+    }
     serveArgs.push('--stt', options.stt);
   }
 
   const override = (options.binOverride || process.env.FREEFALL_BIN || '').trim();
   if (override) {
+    if (/[\0\r\n]/.test(override)) {
+      throw new Error('Invalid FREEFALL_BIN path: contains control characters.');
+    }
+    if (!isExecutableFile(override)) {
+      throw new Error(`Configured FREEFALL_BIN path does not exist or is not a file: ${override}`);
+    }
     if (override.toLowerCase().endsWith('.py')) {
       const py = findInPath('python.exe') || 'python';
       return {

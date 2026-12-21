@@ -16,7 +16,7 @@ const {
 } = require('../dist/main/protocol');
 
 const HOST = '127.0.0.1';
-const PORT = 8765;
+const PORT = Number.parseInt(process.env.FREEFALL_SMOKE_PORT || '8765', 10);
 const WS_URL = `ws://${HOST}:${PORT}/v1/session`;
 
 function isPortOpen(host, port) {
@@ -206,7 +206,7 @@ async function run() {
   assert.equal(stillOpen, false, `Expected port ${PORT} to be closed after brain.stop()`);
   assert.equal(brain.isRunning(), false, 'BrainManager should report not running');
 
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' && !process.env.FREEFALL_SMOKE_PORT) {
     const out = execSync(
       'powershell -NoProfile -Command "@(Get-Process -Name freefall -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id) -join \',\'"',
       { encoding: 'utf8' }

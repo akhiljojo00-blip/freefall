@@ -492,7 +492,13 @@ function createWindow(): void {
     }
   });
 
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event) => {
+    event.preventDefault();
+  });
+
   mainWindow.on('close', (event) => {
+    clearPendingConfirm(true);
     if (!isQuitting) {
       event.preventDefault();
       mainWindow?.hide();
@@ -527,7 +533,7 @@ function registerIpc(): void {
   ipcMain.handle('freefall:get-snapshot', () => ({ ...state }));
 
   ipcMain.handle('freefall:send-text', async (_event, text: unknown, options: unknown) => {
-    if (typeof text !== 'string' || !text.trim()) return;
+    if (typeof text !== 'string' || !text.trim() || text.length > 8000) return;
     if (!wsClient.isOpen()) {
       state.lastError = {
         code: 'offline',
@@ -655,8 +661,10 @@ function registerIpc(): void {
   ipcMain.on('freefall:audio-chunk', (_event, chunk: unknown) => {
     if (!wsClient.isOpen()) return;
     if (chunk instanceof ArrayBuffer) {
+      if (chunk.byteLength === 0 || chunk.byteLength > 262_144) return;
       wsClient.sendAudioIn(Buffer.from(chunk));
     } else if (ArrayBuffer.isView(chunk)) {
+      if (chunk.byteLength === 0 || chunk.byteLength > 262_144) return;
       wsClient.sendAudioIn(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
     }
   });
@@ -728,7 +736,7 @@ function registerIpc(): void {
 async function shutdown(): Promise<void> {
   capture.stop();
   clearRendererAudio();
-  clearConfirmTimer();
+  clearPendingConfirm(true);
   globalShortcut.unregisterAll();
   wsClient.close();
   await brain.stop();

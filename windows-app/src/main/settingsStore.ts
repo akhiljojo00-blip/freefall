@@ -116,29 +116,73 @@ export class SettingsStore {
   }
 
   saveSettings(input: SaveSettingsInput): PublicSettings {
+    if (!input || typeof input !== 'object') {
+      throw new Error('Invalid settings payload.');
+    }
+    const allowedPresets: ProviderPreset[] = ['fake:demo', 'gemini', 'openrouter', 'ollama'];
+    if (!allowedPresets.includes(input.providerPreset)) {
+      throw new Error(`Unsupported provider preset: ${String(input.providerPreset)}`);
+    }
+    if (
+      typeof input.providerModel !== 'string' ||
+      typeof input.stt !== 'string' ||
+      typeof input.freefallBin !== 'string' ||
+      typeof input.ollamaBaseUrl !== 'string'
+    ) {
+      throw new Error('Settings fields must be strings.');
+    }
+    const providerModel = input.providerModel.trim();
+    const stt = input.stt.trim() || 'off';
+    const freefallBin = input.freefallBin.trim();
+    const ollamaBaseUrl = input.ollamaBaseUrl.trim() || DEFAULT_CONFIG.ollamaBaseUrl;
+
+    if (providerModel.startsWith('-') || stt.startsWith('-')) {
+      throw new Error('Provider and STT values must not start with "-".');
+    }
+    if (/[\0\r\n]/.test(freefallBin) || /[\0\r\n]/.test(providerModel) || /[\0\r\n]/.test(stt)) {
+      throw new Error('Settings fields must not contain control characters.');
+    }
+    try {
+      const parsedUrl = new URL(ollamaBaseUrl);
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        throw new Error('Ollama base URL must use http:// or https://.');
+      }
+    } catch {
+      throw new Error('Invalid Ollama base URL.');
+    }
+
+    const apiKeysToStore: Array<[ApiKeyName, string]> = [];
+    if (input.apiKeys && typeof input.apiKeys === 'object') {
+      for (const name of ['gemini', 'openrouter', 'openai'] as ApiKeyName[]) {
+        const val = input.apiKeys[name];
+        if (val !== undefined && typeof val !== 'string') {
+          throw new Error(`API key for ${name} must be a string.`);
+        }
+        if (typeof val === 'string' && val.trim().length > 0) {
+          apiKeysToStore.push([name, val.trim()]);
+        }
+      }
+    }
+    if (apiKeysToStore.length > 0 && !this.canEncrypt()) {
+      throw new Error('OS encryption (safeStorage) is unavailable; refusing to store API keys in plaintext.');
+    }
+
     const nextConfig: StoredConfig = {
       providerPreset: input.providerPreset,
-      providerModel: input.providerModel.trim(),
-      stt: input.stt.trim() || 'off',
-      freefallBin: input.freefallBin.trim(),
-      ollamaBaseUrl: input.ollamaBaseUrl.trim() || DEFAULT_CONFIG.ollamaBaseUrl
+      providerModel,
+      stt,
+      freefallBin,
+      ollamaBaseUrl
     };
     this.config = nextConfig;
     this.writeJson(this.configPath, this.config);
 
-    if (input.apiKeys && this.canEncrypt()) {
-      let changed = false;
-      for (const name of ['gemini', 'openrouter', 'openai'] as ApiKeyName[]) {
-        const val = input.apiKeys[name];
-        if (typeof val === 'string' && val.trim().length > 0) {
-          const encrypted = safeStorage.encryptString(val.trim()).toString('base64');
-          this.secrets[KEY_ENV_MAP[name]] = encrypted;
-          changed = true;
-        }
+    if (apiKeysToStore.length > 0) {
+      for (const [name, keyValue] of apiKeysToStore) {
+        const encrypted = safeStorage.encryptString(keyValue).toString('base64');
+        this.secrets[KEY_ENV_MAP[name]] = encrypted;
       }
-      if (changed) {
-        this.writeJson(this.secretsPath, this.secrets);
-      }
+      this.writeJson(this.secretsPath, this.secrets);
     }
 
     return this.getPublicSettings();
