@@ -3,7 +3,9 @@ import type { AppSnapshot } from '../shared/ipcTypes';
 import { AudioCaptureController, VoicePlaybackQueue } from './audio';
 import { AnswerCard } from './components/AnswerCard';
 import { AskBar } from './components/AskBar';
+import { CompactPill } from './components/CompactPill';
 import { ConsentModal } from './components/ConsentModal';
+import type { DropVisualState } from './components/DropMark';
 import { Header } from './components/Header';
 import { LivePanel } from './components/LivePanel';
 import { ModeSwitcher } from './components/ModeSwitcher';
@@ -11,9 +13,41 @@ import { NowTaskCard } from './components/NowTaskCard';
 import { RecentList } from './components/RecentList';
 import { SettingsWindow } from './views/SettingsWindow';
 
+function computeDropState(snap: AppSnapshot): DropVisualState {
+  if (snap.pendingConfirm) return 'waiting';
+  if (snap.connection === 'error') return 'error';
+  if (snap.listening) return 'listening';
+  if (snap.capturing) return 'capturing';
+  if (snap.label === 'Thinking') return 'thinking';
+  if (snap.label === 'Working' || snap.currentTask) return 'working';
+  return 'idle';
+}
+
+function pillStatusText(snap: AppSnapshot): string {
+  if (snap.pendingConfirm) return 'Confirm';
+  if (snap.listening) return 'Listening';
+  if (snap.capturing) return 'Capturing';
+  if (snap.currentTask) return 'Working';
+  if (snap.connection === 'connected') {
+    return snap.label === 'Listening' ? 'Ready' : snap.label;
+  }
+  if (snap.connection === 'starting-brain') return 'Starting';
+  if (snap.connection === 'connecting') return 'Connecting';
+  return 'Offline';
+}
+
 export default function App() {
+  const isSettingsView = new URLSearchParams(window.location.search).get('view') === 'settings';
+
+  if (isSettingsView) {
+    return <SettingsWindow onClose={() => void window.freefall.closeSettingsWindow()} />;
+  }
+
+  return <CompanionApp />;
+}
+
+function CompanionApp() {
   const [snap, setSnap] = useState<AppSnapshot | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
   const captureRef = useRef<AudioCaptureController | null>(null);
   const playbackRef = useRef<VoicePlaybackQueue | null>(null);
   const listeningRef = useRef(false);
@@ -81,9 +115,6 @@ export default function App() {
         captureRef.current.stop();
       }
     });
-    const unsubSettings = window.freefall.onOpenSettings(() => {
-      setShowSettings(true);
-    });
 
     return () => {
       mounted = false;
@@ -91,7 +122,6 @@ export default function App() {
       unsubPtt();
       unsubVoice();
       unsubClear();
-      unsubSettings();
       captureRef.current?.stop();
       playbackRef.current?.dispose();
     };
@@ -99,9 +129,9 @@ export default function App() {
 
   if (!snap) {
     return (
-      <div className="app-shell">
-        <div className="app-body">
-          <div className="banner">Loading Freefall...</div>
+      <div className="popover-shell">
+        <div className="controls-area" style={{ paddingTop: 18 }}>
+          <span className="mode-caption">Starting Freefall…</span>
         </div>
       </div>
     );
@@ -109,33 +139,46 @@ export default function App() {
 
   const connected = snap.connection === 'connected';
   const busy = snap.currentTask !== null;
+  const dropState = computeDropState(snap);
+
+  if (snap.pillMode) {
+    return (
+      <CompactPill
+        label={pillStatusText(snap)}
+        dropState={dropState}
+        listening={snap.listening}
+        capturing={snap.capturing}
+        disabled={!connected || busy}
+        onExpand={() => void window.freefall.setPillMode(false)}
+        onToggleMic={() => void togglePtt()}
+      />
+    );
+  }
 
   return (
-    <div className="app-shell">
+    <div className="popover-shell">
       <Header
         connection={snap.connection}
         label={snap.label}
+        dropState={dropState}
         capturing={snap.capturing}
         listening={snap.listening}
         alwaysOnTop={snap.alwaysOnTop}
+        onCollapse={() => void window.freefall.setPillMode(true)}
         onTogglePin={() => void window.freefall.toggleAlwaysOnTop()}
+        onOpenSettings={() => void window.freefall.openSettingsWindow()}
         onMinimize={() => void window.freefall.minimizeToTray()}
-        onOpenSettings={() => setShowSettings((prev) => !prev)}
       />
 
-      <main className="app-body">
-        {showSettings ? (
-          <SettingsWindow onClose={() => setShowSettings(false)} />
-        ) : (
-          <>
+      <div className="controls-area">
         {snap.demoMode && (
           <div className="banner demo">
-            <span>Test mode active: fake:demo (no API credits used)</span>
+            <span>Demo model active (offline, free)</span>
             <button
               type="button"
               className="link-btn"
-              style={{ color: '#fcd34d' }}
-              onClick={() => setShowSettings(true)}
+              style={{ color: '#ffe3a3', fontWeight: 600 }}
+              onClick={() => void window.freefall.openSettingsWindow()}
             >
               Configure
             </button>
@@ -143,13 +186,13 @@ export default function App() {
         )}
 
         {!connected && snap.connectionNote && (
-          <div className={`banner ${snap.connection === 'error' ? 'error' : ''}`}>
+          <div className={`banner${snap.connection === 'error' ? ' error' : ''}`}>
             <span>{snap.connectionNote}</span>
             {snap.connection === 'error' && (
               <button
                 type="button"
                 className="link-btn"
-                style={{ color: '#fecaca', flexShrink: 0 }}
+                style={{ color: '#ffd0d9', flexShrink: 0 }}
                 onClick={() => void window.freefall.reconnect()}
               >
                 Retry
@@ -166,7 +209,7 @@ export default function App() {
             <button
               type="button"
               className="link-btn"
-              style={{ color: '#fecaca', flexShrink: 0 }}
+              style={{ color: '#ffd0d9', flexShrink: 0 }}
               onClick={() => void window.freefall.dismissError()}
             >
               Dismiss
@@ -191,64 +234,79 @@ export default function App() {
 
         <ModeSwitcher
           mode={snap.mode}
+          demoMode={snap.demoMode}
           disabled={!connected || busy}
           onChange={(mode) => void window.freefall.setMode(mode)}
         />
+      </div>
 
+      <div className="activity-scroll">
         {snap.answer && (
-          <AnswerCard
-            text={snap.answer}
-            onCopy={(text) => void window.freefall.copyText(text)}
-            onDismiss={() => void window.freefall.dismissAnswer()}
-          />
+          <>
+            <div className="divider" />
+            <AnswerCard
+              text={snap.answer}
+              onCopy={(text) => void window.freefall.copyText(text)}
+              onDismiss={() => void window.freefall.dismissAnswer()}
+            />
+          </>
         )}
 
         {snap.currentTask && (
-          <NowTaskCard
-            task={snap.currentTask}
-            plannedLines={snap.plannedLines}
-            onStop={() => void window.freefall.stopTask()}
-          />
+          <>
+            <div className="divider" />
+            <NowTaskCard
+              task={snap.currentTask}
+              plannedLines={snap.plannedLines}
+              onStop={() => void window.freefall.stopTask()}
+            />
+          </>
         )}
 
         {!snap.currentTask && snap.plannedLines.length > 0 && (
-          <section className="card" aria-label="Last planned commands">
-            <span className="card-label">Last planned ({snap.mode})</span>
-            <div className="step-list">
-              {snap.plannedLines.map((line, idx) => (
-                <div key={idx} className="step-item">
-                  {line}
+          <>
+            <div className="divider" />
+            <section className="section-block" aria-label="Last planned">
+              <div className="section-head">
+                <span>Last planned ({snap.mode})</span>
+              </div>
+              <div className="sunken-card">
+                <div className="timeline">
+                  {snap.plannedLines.map((line, idx) => (
+                    <div key={idx} className="timeline-row">
+                      <span className="timeline-dot" />
+                      {line}
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </section>
+              </div>
+            </section>
+          </>
         )}
 
+        <div className="divider" />
         <RecentList
           tasks={snap.recentTasks}
           disabled={!connected || busy}
           onReplay={(title) => void window.freefall.sendText(title, { replay: true })}
         />
-          </>
-        )}
-      </main>
+      </div>
 
-      <footer className="app-footer">
+      <div className="divider" />
+      <footer className="popover-footer">
         <span>
           {snap.brainInfo
-            ? `${snap.brainInfo.provider ?? 'unknown'} · ${snap.brainInfo.decider ?? 'local'}`
+            ? `${snap.brainInfo.provider ?? 'unknown'} (${snap.brainInfo.decider ?? 'local'})`
             : 'No brain session'}
         </span>
-        <div style={{ display: 'flex', gap: 8 }}>
-          {!snap.demoMode && (
-            <button
-              type="button"
-              className="link-btn"
-              onClick={() => void window.freefall.setDemoMode(true)}
-            >
-              Demo mode
-            </button>
-          )}
+        <div style={{ display: 'flex', gap: 10 }}>
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => void window.freefall.openSettingsWindow()}
+          >
+            Settings
+          </button>
           <button
             type="button"
             className="link-btn"

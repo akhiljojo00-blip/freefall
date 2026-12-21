@@ -65,6 +65,9 @@ const api: FreefallAPI = {
   getSettings: () => ipcRenderer.invoke('freefall:get-settings'),
   saveSettings: (input: SaveSettingsInput) => ipcRenderer.invoke('freefall:save-settings', input),
   clearApiKey: (name: ApiKeyName) => ipcRenderer.invoke('freefall:clear-api-key', name),
+  openSettingsWindow: () => ipcRenderer.invoke('freefall:open-settings-window'),
+  closeSettingsWindow: () => ipcRenderer.invoke('freefall:close-settings-window'),
+  setPillMode: (pill: boolean) => ipcRenderer.invoke('freefall:set-pill-mode', pill),
   onOpenSettings: (listener: () => void) => {
     const handler = () => listener();
     ipcRenderer.on('freefall:open-settings', handler);

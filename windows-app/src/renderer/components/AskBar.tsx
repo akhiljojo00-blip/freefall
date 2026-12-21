@@ -19,41 +19,45 @@ export function AskBar({ disabled, listening, onSubmit, onToggleMic }: AskBarPro
   };
 
   return (
-    <div>
-      <form className="ask-bar" onSubmit={handleSubmit}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <form className="ask-field" onSubmit={handleSubmit}>
         <button
           type="button"
-          className={`mic-btn ${listening ? 'recording' : ''}`}
+          className={`mic-circle${listening ? ' recording' : ''}`}
           disabled={disabled && !listening}
           onClick={onToggleMic}
-          title={
-            listening
-              ? 'Stop Push-to-Talk (Ctrl+Shift+Space)'
-              : 'Start Push-to-Talk (Ctrl+Shift+Space)'
-          }
-          aria-label={listening ? 'Stop recording' : 'Start push to talk'}
+          title={listening ? 'Stop listening (Ctrl+Shift+Space)' : 'Talk (Ctrl+Shift+Space)'}
+          aria-label={listening ? 'Stop listening' : 'Talk'}
         >
-          {listening ? '■' : '●'}
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            {listening ? (
+              <rect x="6" y="6" width="12" height="12" rx="2" />
+            ) : (
+              <path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3Zm5-3a1 1 0 1 0-2 0 3 3 0 0 1-6 0 1 1 0 1 0-2 0 5 5 0 0 0 4 4.9V19H9a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2h-2v-3.1A5 5 0 0 0 17 11Z" />
+            )}
+          </svg>
         </button>
         <input
           className="ask-input"
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={listening ? 'Listening... click stop or Ctrl+Shift+Space' : 'Ask Freefall to do something...'}
+          placeholder={listening ? 'Listening… press to finish' : 'Ask Freefall to do something'}
           disabled={disabled || listening}
           aria-label="Ask Freefall"
         />
-        <button type="submit" className="send-btn" disabled={disabled || listening || !draft.trim()}>
-          Run
-        </button>
+        {draft.trim() && !listening && (
+          <button type="submit" className="run-btn" disabled={disabled}>
+            Run
+          </button>
+        )}
       </form>
-      <div className="hint-row" style={{ marginTop: 5 }}>
+      <div className="hint-row">
         <span>
-          Stop: <span className="kbd">Ctrl+Alt+X</span>
+          Talk <span className="keycap">Ctrl+Shift+Space</span>
         </span>
         <span>
-          Talk: <span className="kbd">Ctrl+Shift+Space</span>
+          Stop <span className="keycap">Ctrl+Alt+X</span>
         </span>
       </div>
     </div>

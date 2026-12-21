@@ -30,11 +30,21 @@ const WS_URL = `ws://${HOST}:${PORT}/v1/session`;
 const STOP_SHORTCUT = 'CommandOrControl+Alt+X';
 const PTT_SHORTCUT = 'CommandOrControl+Shift+Space';
 
+const POPOVER_WIDTH = 380;
+const POPOVER_HEIGHT = 600;
+const PILL_WIDTH = 176;
+const PILL_HEIGHT = 50;
+const EDGE_MARGIN = 18;
+
 let mainWindow: BrowserWindow | null = null;
+let settingsWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 let confirmTimer: NodeJS.Timeout | null = null;
 let transcriptSeq = 0;
+
+// Remember the user's dragged bottom-right anchor offset if moved.
+let lastExpandedBounds: { x: number; y: number } | null = null;
 
 const brain = new BrainManager();
 let settingsStore: SettingsStore | null = null;
@@ -60,8 +70,8 @@ const state: AppSnapshot = {
   mode: 'dry-run',
   capturing: false,
   listening: false,
+  pillMode: false,
   alwaysOnTop: true,
-  // Zero-cost test mode defaults ON unless FREEFALL_DEMO=0 is set.
   demoMode: process.env.FREEFALL_DEMO !== '0',
   brainInfo: null,
   answer: null,
@@ -124,7 +134,6 @@ const wsClient = new FreefallWsClient({
 
     if (data.state === 'active' || data.state === 'queued') {
       state.currentTask = updated;
-      // Privacy-first: capture only while a task or live session is actively running.
       capture.start();
     } else {
       if (state.currentTask && state.currentTask.taskId === data.task_id) {
@@ -157,6 +166,10 @@ const wsClient = new FreefallWsClient({
       countdownS,
       receivedAt: Date.now()
     };
+    // Expand from pill mode so the user clearly sees the consent prompt.
+    if (state.pillMode) {
+      applyPillMode(false);
+    }
     showWindow();
     confirmTimer = setTimeout(() => {
       if (state.pendingConfirm?.confirmId === data.confirm_id) {
@@ -294,8 +307,12 @@ function resolveConfirm(confirmId: string, approved: boolean): void {
 
 function pushSnapshot(): void {
   state.logsTail = brain.getLogsTail(40);
+  const payload = { ...state };
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('freefall:snapshot', { ...state });
+    mainWindow.webContents.send('freefall:snapshot', payload);
+  }
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.webContents.send('freefall:snapshot', payload);
   }
   updateTrayTooltip();
 }
@@ -313,6 +330,45 @@ function getDisplays(): DisplayInfo[] {
   ];
 }
 
+function clampToWorkArea(x: number, y: number, w: number, h: number): { x: number; y: number } {
+  const { workArea } = screen.getPrimaryDisplay();
+  const minX = workArea.x + 8;
+  const maxX = Math.max(minX, workArea.x + workArea.width - w - 8);
+  const minY = workArea.y + 8;
+  const maxY = Math.max(minY, workArea.y + workArea.height - h - 8);
+  return {
+    x: Math.min(maxX, Math.max(minX, Math.round(x))),
+    y: Math.min(maxY, Math.max(minY, Math.round(y)))
+  };
+}
+
+function applyPillMode(pill: boolean): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (state.pillMode === pill) return;
+
+  const { workArea } = screen.getPrimaryDisplay();
+  const cur = mainWindow.getBounds();
+  if (!state.pillMode && pill) {
+    lastExpandedBounds = { x: cur.x, y: cur.y };
+    state.pillMode = true;
+    const targetX = cur.x + cur.width - PILL_WIDTH;
+    const targetY = cur.y + cur.height - PILL_HEIGHT;
+    const pos = clampToWorkArea(targetX, targetY, PILL_WIDTH, PILL_HEIGHT);
+    mainWindow.setBounds({ x: pos.x, y: pos.y, width: PILL_WIDTH, height: PILL_HEIGHT });
+    mainWindow.setAlwaysOnTop(true, 'floating');
+  } else {
+    state.pillMode = false;
+    const defaultX = workArea.x + workArea.width - POPOVER_WIDTH - EDGE_MARGIN;
+    const defaultY = workArea.y + workArea.height - POPOVER_HEIGHT - EDGE_MARGIN;
+    const wantedX = lastExpandedBounds ? lastExpandedBounds.x : defaultX;
+    const wantedY = lastExpandedBounds ? lastExpandedBounds.y : defaultY;
+    const pos = clampToWorkArea(wantedX, wantedY, POPOVER_WIDTH, POPOVER_HEIGHT);
+    mainWindow.setBounds({ x: pos.x, y: pos.y, width: POPOVER_WIDTH, height: POPOVER_HEIGHT });
+    mainWindow.setAlwaysOnTop(state.alwaysOnTop, 'floating');
+  }
+  pushSnapshot();
+}
+
 async function startAndConnect(): Promise<void> {
   capture.stop();
   clearRendererAudio();
@@ -323,6 +379,7 @@ async function startAndConnect(): Promise<void> {
   state.listening = false;
   state.live = { ...initialLiveStatus(), speak: state.live.speak };
   state.lastError = null;
+
   const resolvedCfg = settingsStore
     ? settingsStore.getResolvedBrainConfig()
     : {
@@ -405,10 +462,10 @@ function stopActiveTask(): void {
 }
 
 function createTrayIcon(): Electron.NativeImage {
+  // Authentic Freefall DropMark in Canopy coral-orange (#FF7246)
   const svg = `
-    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-      <rect width="32" height="32" rx="8" fill="#18181b"/>
-      <path d="M16 6 C16 6 8 15 8 20 a8 8 0 0 0 16 0 C24 15 16 6 16 6 Z" fill="#6366f1"/>
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 28 28">
+      <path d="M3 3 L18.43 7.34 A9 9 0 1 1 7.34 18.43 Z" fill="#FF7246" stroke="#FFFFFF" stroke-width="1.3"/>
     </svg>
   `.trim();
   const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
@@ -429,14 +486,13 @@ function createTray(): void {
   const menu = Menu.buildFromTemplate([
     { label: 'Show Freefall', click: () => showWindow() },
     {
-      label: 'Settings...',
+      label: state.pillMode ? 'Expand Command Box' : 'Compact Pill Mode',
       click: () => {
         showWindow();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('freefall:open-settings');
-        }
+        applyPillMode(!state.pillMode);
       }
     },
+    { label: 'Settings...', click: () => openSettingsWindow() },
     { label: 'Stop Task / Live (Ctrl+Alt+X)', click: () => stopActiveTask() },
     { type: 'separator' },
     {
@@ -464,24 +520,37 @@ function showWindow(): void {
   mainWindow.focus();
 }
 
+function hardenWebContents(win: BrowserWindow): void {
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => {
+    event.preventDefault();
+  });
+}
+
 function createWindow(): void {
   const { workArea } = screen.getPrimaryDisplay();
-  const width = 376;
-  const height = 600;
-  const x = Math.max(workArea.x, workArea.x + workArea.width - width - 20);
-  const y = Math.max(workArea.y, workArea.y + workArea.height - height - 20);
+  const pos = clampToWorkArea(
+    workArea.x + workArea.width - POPOVER_WIDTH - EDGE_MARGIN,
+    workArea.y + workArea.height - POPOVER_HEIGHT - EDGE_MARGIN,
+    POPOVER_WIDTH,
+    POPOVER_HEIGHT
+  );
 
   mainWindow = new BrowserWindow({
-    width,
-    height,
-    minWidth: 340,
-    minHeight: 420,
-    x,
-    y,
+    width: POPOVER_WIDTH,
+    height: POPOVER_HEIGHT,
+    x: pos.x,
+    y: pos.y,
     title: 'Freefall',
-    backgroundColor: '#111114',
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: true,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: false,
     alwaysOnTop: state.alwaysOnTop,
-    resizable: true,
     show: true,
     autoHideMenuBar: true,
     webPreferences: {
@@ -492,9 +561,12 @@ function createWindow(): void {
     }
   });
 
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  mainWindow.webContents.on('will-navigate', (event) => {
-    event.preventDefault();
+  hardenWebContents(mainWindow);
+
+  mainWindow.on('moved', () => {
+    if (!mainWindow || mainWindow.isDestroyed() || state.pillMode) return;
+    const b = mainWindow.getBounds();
+    lastExpandedBounds = { x: b.x, y: b.y };
   });
 
   mainWindow.on('close', (event) => {
@@ -509,6 +581,45 @@ function createWindow(): void {
   void mainWindow.loadFile(rendererHtml);
 }
 
+function openSettingsWindow(): void {
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.show();
+    settingsWindow.focus();
+    return;
+  }
+
+  settingsWindow = new BrowserWindow({
+    width: 720,
+    height: 520,
+    title: 'Freefall Settings',
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: true,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    center: true,
+    show: true,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+
+  hardenWebContents(settingsWindow);
+
+  settingsWindow.on('closed', () => {
+    settingsWindow = null;
+  });
+
+  const rendererHtml = path.join(__dirname, '../renderer/index.html');
+  void settingsWindow.loadFile(rendererHtml, { query: { view: 'settings' } });
+}
+
 function registerShortcuts(): void {
   // Never register bare Escape or Alt+Space.
   const stopOk = globalShortcut.register(STOP_SHORTCUT, () => {
@@ -519,6 +630,9 @@ function registerShortcuts(): void {
   }
 
   const pttOk = globalShortcut.register(PTT_SHORTCUT, () => {
+    if (state.pillMode) {
+      applyPillMode(false);
+    }
     showWindow();
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('freefall:toggle-ptt');
@@ -590,9 +704,16 @@ function registerIpc(): void {
 
   ipcMain.handle('freefall:toggle-always-on-top', () => {
     state.alwaysOnTop = !state.alwaysOnTop;
-    mainWindow?.setAlwaysOnTop(state.alwaysOnTop);
+    if (!state.pillMode) {
+      mainWindow?.setAlwaysOnTop(state.alwaysOnTop, 'floating');
+    }
     pushSnapshot();
     return state.alwaysOnTop;
+  });
+
+  ipcMain.handle('freefall:set-pill-mode', (_event, pill: unknown) => {
+    if (typeof pill !== 'boolean') return;
+    applyPillMode(pill);
   });
 
   ipcMain.handle('freefall:reconnect', async () => {
@@ -615,7 +736,6 @@ function registerIpc(): void {
     await startAndConnect();
   });
 
-  // Milestone 3: Settings & secure key management
   ipcMain.handle('freefall:get-settings', () => {
     if (!settingsStore) {
       settingsStore = new SettingsStore();
@@ -642,6 +762,14 @@ function registerIpc(): void {
     return settingsStore.clearApiKey(name as ApiKeyName);
   });
 
+  ipcMain.handle('freefall:open-settings-window', () => {
+    openSettingsWindow();
+  });
+
+  ipcMain.handle('freefall:close-settings-window', () => {
+    settingsWindow?.close();
+  });
+
   ipcMain.handle('freefall:minimize-to-tray', () => {
     mainWindow?.hide();
   });
@@ -651,7 +779,7 @@ function registerIpc(): void {
     app.quit();
   });
 
-  // Milestone 2: Push-to-Talk & Live audio IPC
+  // Push-to-Talk & Live audio IPC
   ipcMain.handle('freefall:set-listening', (_event, listening: unknown) => {
     if (typeof listening !== 'boolean') return;
     state.listening = listening;
@@ -739,6 +867,7 @@ async function shutdown(): Promise<void> {
   clearPendingConfirm(true);
   globalShortcut.unregisterAll();
   wsClient.close();
+  settingsWindow?.destroy();
   await brain.stop();
 }
 

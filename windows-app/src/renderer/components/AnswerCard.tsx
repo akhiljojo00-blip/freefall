@@ -16,18 +16,20 @@ export function AnswerCard({ text, onCopy, onDismiss }: AnswerCardProps) {
   };
 
   return (
-    <section className="card" aria-label="Brain answer">
-      <div className="card-header">
-        <span className="card-label">Answer</span>
+    <section className="section-block" aria-label="Answer">
+      <div className="section-head">
+        <span>Answer</span>
         <button type="button" className="link-btn" onClick={onDismiss}>
           Dismiss
         </button>
       </div>
-      <div className="card-text">{text}</div>
-      <div className="card-actions">
-        <button type="button" className="btn" onClick={handleCopy}>
-          {copied ? 'Copied' : 'Copy'}
-        </button>
+      <div className="sunken-card">
+        <div className="card-text">{text}</div>
+        <div className="card-actions">
+          <button type="button" className="btn-secondary" onClick={handleCopy}>
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+        </div>
       </div>
     </section>
   );

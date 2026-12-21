@@ -2,32 +2,33 @@ import type { SessionMode } from '../../shared/ipcTypes';
 
 interface ModeSwitcherProps {
   mode: SessionMode;
+  demoMode: boolean;
   disabled: boolean;
   onChange: (mode: SessionMode) => void;
 }
 
 const MODE_NOTES: Record<SessionMode, string> = {
-  'dry-run': 'Plans every step and posts nothing. Safe default.',
-  guide: 'Explains and points only. Never posts input.',
-  background: 'Locked in Milestone 1.',
-  drive: 'Drive mode is locked in Milestone 1 (requires UI consent flow).'
+  'dry-run': 'Shows what it would do. Nothing is clicked.',
+  guide: 'Explains and points. You do the clicking; it never acts.',
+  background: 'Acts in a target app while you keep working.',
+  drive: 'Uses your real mouse and keyboard. Locked in this build.'
 };
 
-export function ModeSwitcher({ mode, disabled, onChange }: ModeSwitcherProps) {
+export function ModeSwitcher({ mode, demoMode, disabled, onChange }: ModeSwitcherProps) {
   return (
-    <div>
-      <div className="mode-group" role="group" aria-label="Session mode">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div className="mode-track" role="group" aria-label="Input mode">
         <button
           type="button"
-          className={`mode-btn ${mode === 'dry-run' ? 'active' : ''}`}
+          className={`mode-seg${mode === 'dry-run' ? ' active' : ''}`}
           disabled={disabled}
           onClick={() => onChange('dry-run')}
         >
-          Dry run
+          Dry-run
         </button>
         <button
           type="button"
-          className={`mode-btn ${mode === 'guide' ? 'active' : ''}`}
+          className={`mode-seg${mode === 'guide' ? ' active' : ''}`}
           disabled={disabled}
           onClick={() => onChange('guide')}
         >
@@ -35,16 +36,18 @@ export function ModeSwitcher({ mode, disabled, onChange }: ModeSwitcherProps) {
         </button>
         <button
           type="button"
-          className="mode-btn"
+          className="mode-seg"
           disabled
-          title="Drive mode is locked in Milestone 1"
+          title="Drive mode is locked until full Windows consent execution is enabled"
         >
-          Drive (Locked)
+          Drive
         </button>
       </div>
-      <div className="mode-note" style={{ marginTop: 4 }}>
-        {MODE_NOTES[mode]}
-      </div>
+      <span className="mode-caption">
+        {demoMode && mode !== 'guide'
+          ? 'The Demo model always runs as a dry run: it plans and clicks nothing.'
+          : MODE_NOTES[mode]}
+      </span>
     </div>
   );
 }

@@ -31,6 +31,8 @@ export function ConsentModal({ confirm, onReply }: ConsentModalProps) {
     };
   }, [confirm.confirmId, confirm.countdownS, confirm.receivedAt, onReply]);
 
+  const pct = confirm.countdownS > 0 ? Math.max(0, Math.min(100, (remaining / confirm.countdownS) * 100)) : 0;
+
   return (
     <div
       className="modal-backdrop"
@@ -40,27 +42,32 @@ export function ConsentModal({ confirm, onReply }: ConsentModalProps) {
       onClick={() => onReply(confirm.confirmId, false)}
     >
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-        <div className="card-header">
-          <span id="consent-title" className="card-label" style={{ color: '#fbbf24' }}>
-            Action confirmation required
+        <div className="section-head">
+          <span id="consent-title" style={{ color: 'var(--hold)', fontWeight: 600, fontSize: 12 }}>
+            Confirm action
           </span>
-          <span className="countdown">{remaining}s</span>
+          <span className="mono" style={{ color: 'var(--hold)', fontSize: 12 }}>
+            {remaining}s
+          </span>
         </div>
         <div className="card-text">{confirm.summary}</div>
-        <div className="mode-note">
-          Auto-denies when the timer reaches 0s or if dismissed.
+        <div className="countdown-track" aria-hidden="true">
+          <div className="countdown-fill" style={{ width: `${pct}%` }} />
         </div>
+        <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>
+          Automatically denies if the timer expires, on Escape, or when dismissed.
+        </span>
         <div className="card-actions" style={{ justifyContent: 'flex-end' }}>
           <button
             type="button"
-            className="btn danger"
+            className="btn-secondary"
             onClick={() => onReply(confirm.confirmId, false)}
           >
             Deny
           </button>
           <button
             type="button"
-            className="btn primary"
+            className="btn-primary"
             onClick={() => onReply(confirm.confirmId, true)}
           >
             Approve

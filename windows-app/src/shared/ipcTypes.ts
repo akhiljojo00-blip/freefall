@@ -89,6 +89,7 @@ export interface AppSnapshot {
   mode: SessionMode;
   capturing: boolean;
   listening: boolean;
+  pillMode: boolean;
   alwaysOnTop: boolean;
   demoMode: boolean;
   brainInfo: BrainInfo | null;
@@ -134,6 +135,9 @@ export interface FreefallAPI {
   getSettings(): Promise<PublicSettings>;
   saveSettings(input: SaveSettingsInput): Promise<PublicSettings>;
   clearApiKey(name: ApiKeyName): Promise<PublicSettings>;
+  openSettingsWindow(): Promise<void>;
+  closeSettingsWindow(): Promise<void>;
+  setPillMode(pill: boolean): Promise<void>;
   onOpenSettings(listener: () => void): () => void;
 }
 

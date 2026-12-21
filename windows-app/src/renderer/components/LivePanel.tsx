@@ -9,49 +9,56 @@ interface LivePanelProps {
 }
 
 export function LivePanel({ live, disabled, onStart, onStop, onToggleSpeak }: LivePanelProps) {
+  const toggleLive = () => {
+    if (live.on) {
+      onStop();
+    } else {
+      onStart(live.speak);
+    }
+  };
+
   return (
-    <section className="card" aria-label="Live voice mode">
-      <div className="card-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span className={`dot ${live.on ? 'connected' : ''}`} />
-          <span className="card-label">Live Mode</span>
-          {live.on && live.userSpeaking && <span className="badge done">You</span>}
-          {live.on && live.agentSpeaking && <span className="badge">Agent</span>}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div className="live-row">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+          <span className={`status-dot${live.on ? ' working' : ''}`} />
+          <div className="live-copy">
+            <span className="live-title">Live</span>
+            <span className="live-sub">
+              {live.on
+                ? live.provider
+                  ? `Connected to ${live.provider}`
+                  : 'Listening and watching'
+                : 'Talk while it watches and plans'}
+            </span>
+          </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <label className="speak-toggle" title="Play agent spoken audio (PCM16 24 kHz)">
-            <input
-              type="checkbox"
-              checked={live.speak}
-              onChange={(e) => onToggleSpeak(e.target.checked)}
-            />
-            Speak
-          </label>
-          {live.on ? (
-            <button type="button" className="btn danger" onClick={onStop}>
-              Stop Live
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn"
-              disabled={disabled}
-              onClick={() => onStart(live.speak)}
-            >
-              Start Live
-            </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {live.on && (
+            <label className="speak-toggle" title="Play spoken responses">
+              <input
+                type="checkbox"
+                checked={live.speak}
+                onChange={(e) => onToggleSpeak(e.target.checked)}
+              />
+              Speak
+            </label>
           )}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={live.on}
+            aria-label="Live mode"
+            className={`canopy-switch${live.on ? ' on' : ''}`}
+            disabled={disabled && !live.on}
+            onClick={toggleLive}
+          >
+            <span className="canopy-thumb" />
+          </button>
         </div>
       </div>
 
       {live.error && <div className="live-error">{live.error}</div>}
-
-      {live.on && (
-        <div className="mode-note">
-          {live.provider ? `Provider: ${live.provider}` : 'Streaming voice and screen'}
-          {live.fps ? ` · ${live.fps} fps` : ''}
-        </div>
-      )}
 
       {live.transcript.length > 0 && (
         <div className="transcript-box" aria-live="polite">
@@ -63,6 +70,6 @@ export function LivePanel({ live, disabled, onStart, onStop, onToggleSpeak }: Li
           ))}
         </div>
       )}
-    </section>
+    </div>
   );
 }
