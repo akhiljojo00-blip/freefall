@@ -208,6 +208,7 @@ export class FreefallWsClient {
           this.expectedBrainProof = hmacHex(options.ownerToken, OWNER_BRAIN_ROLE, nonce);
         }
 
+        this.callbacks.onLog?.('ws: send session.create');
         ws.send(buildEnvelope('session.create', createData));
       });
 
@@ -241,6 +242,11 @@ export class FreefallWsClient {
         if (!parsed || typeof parsed.type !== 'string' || typeof parsed.data !== 'object' || parsed.data === null) {
           return;
         }
+        this.callbacks.onLog?.(
+          parsed.type === 'error'
+            ? `ws: recv error (${String(parsed.data.code ?? 'unknown')}: ${String(parsed.data.message ?? '')})`
+            : `ws: recv ${parsed.type}`
+        );
 
         // Block every brain event until session.created passes owner verification.
         if (!this.verified) {
@@ -388,6 +394,9 @@ export class FreefallWsClient {
 
   private sendJson(type: string, data: object): void {
     if (!this.isOpen() || !this.ws) return;
+    if (type !== 'media.frame.meta') {
+      this.callbacks.onLog?.(`ws: send ${type}`);
+    }
     this.ws.send(buildEnvelope(type, data));
   }
 

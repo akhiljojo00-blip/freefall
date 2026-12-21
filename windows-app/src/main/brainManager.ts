@@ -475,7 +475,10 @@ export class BrainManager {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       ...(extraEnv ?? {}),
-      FREEFALL_EXIT_WITH_APP: '1',
+      // On Windows, exit_with_app()'s blocking sys.stdin.buffer.read() thread deadlocks
+      // Python's import lock when local_speech.preload() imports numpy concurrently with PIL.
+      // BrainManager.stop() terminates the entire process tree via taskkill /T /F.
+      FREEFALL_EXIT_WITH_APP: process.platform === 'win32' ? '0' : '1',
       FREEFALL_OWNER_TOKEN: token,
       PYTHONUNBUFFERED: '1'
     };

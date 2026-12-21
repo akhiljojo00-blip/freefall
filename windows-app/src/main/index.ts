@@ -11,6 +11,7 @@ import {
   systemPreferences,
   Tray
 } from 'electron';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -375,7 +376,7 @@ const wsClient = new FreefallWsClient({
         upsertCommandStep({
           cmdId: cmd.cmd_id,
           line: cmd.line,
-          status: isDrive ? 'running' : 'ok',
+          status: isDrive ? 'gated' : 'ok',
           via: isDrive ? 'hid-events' : state.mode === 'guide' ? 'noop' : 'dry-run',
           at: Date.now()
         });
@@ -490,6 +491,23 @@ const wsClient = new FreefallWsClient({
     });
     pushSnapshot();
 
+    const openHandled = tryHandleOpenCommand(cmd.line);
+    if (openHandled) {
+      upsertCommandStep({
+        cmdId: cmd.cmd_id,
+        line: cmd.line,
+        status: openHandled.ok ? 'ok' : 'error',
+        via: 'hid-events',
+        error: openHandled.error,
+        at: Date.now()
+      });
+      if (!openHandled.ok && openHandled.error) {
+        setLastError('drive', openHandled.error);
+      }
+      pushSnapshot();
+      return openHandled;
+    }
+
     if (cmd.image && typeof cmd.image.png === 'string' && cmd.image.png.length > 0) {
       try {
         const pngBuf = Buffer.from(cmd.image.png, 'base64');
@@ -579,8 +597,16 @@ const wsClient = new FreefallWsClient({
       ...(res.error ? { error: sanitizeText(res.error) } : {}),
       at: Date.now()
     });
-    if (!res.ok && res.error) {
-      setLastError('drive', res.error);
+    if (!res.ok) {
+      const nowAt = Date.now();
+      state.commandSteps = state.commandSteps.map((step) =>
+        step.status === 'gated'
+          ? { ...step, status: 'error', error: 'Skipped after prior step failed', at: nowAt }
+          : step
+      );
+      if (res.error) {
+        setLastError('drive', res.error);
+      }
     }
     pushSnapshot();
     return res;
@@ -1116,6 +1142,40 @@ function registerMediaPermissionHandlers(): void {
   );
 
   mediaPermissionHandlersRegistered = true;
+}
+
+const SAFE_OPEN_APPS = new Map<string, string>([
+  ['notepad', 'notepad.exe'],
+  ['calc', 'calc.exe'],
+  ['calculator', 'calc.exe'],
+  ['paint', 'mspaint.exe'],
+  ['mspaint', 'mspaint.exe'],
+  ['explorer', 'explorer.exe']
+]);
+
+function tryHandleOpenCommand(line: string): { ok: boolean; error?: string; observed?: Record<string, unknown> } | null {
+  const match = /^open\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(line.trim());
+  if (!match) return null;
+  const target = (match[1] ?? match[2] ?? match[3] ?? '').trim().toLowerCase();
+  const exe = SAFE_OPEN_APPS.get(target);
+  if (!exe) {
+    return {
+      ok: false,
+      error: `open "${target}" is not in the safe Windows app allowlist (${[...SAFE_OPEN_APPS.keys()].join(', ')}).`,
+      observed: { via: 'hid-events', line }
+    };
+  }
+  try {
+    const child = spawn(exe, [], { detached: true, stdio: 'ignore' });
+    child.unref();
+    return { ok: true, observed: { via: 'hid-events', line, app: exe } };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Failed to launch ${exe}: ${err instanceof Error ? err.message : String(err)}`,
+      observed: { via: 'hid-events', line }
+    };
+  }
 }
 
 function createWindow(): void {

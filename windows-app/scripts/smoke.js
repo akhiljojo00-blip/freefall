@@ -632,11 +632,20 @@ async function run() {
   testRedactSecrets();
   await testWindowsRunner();
 
-  // Occupy 127.0.0.1:8765 with a dummy server to verify clean ephemeral fallback port
-  const dummyBlocker = net.createServer();
-  await new Promise((resolve, reject) => {
-    dummyBlocker.once('error', reject);
-    dummyBlocker.listen({ host: HOST, port: PORT, exclusive: true }, resolve);
+  const preExistingPids = new Set(process.platform === 'win32' ? getWindowsStrayPids() : []);
+
+  // Occupy 127.0.0.1:8765 with a dummy server (unless already bound externally) to verify clean ephemeral fallback port
+  let dummyBlocker = net.createServer();
+  const occupiedByDummy = await new Promise((resolve, reject) => {
+    dummyBlocker.once('error', (err) => {
+      if (err && err.code === 'EADDRINUSE') {
+        dummyBlocker = null;
+        resolve(false);
+      } else {
+        reject(err);
+      }
+    });
+    dummyBlocker.listen({ host: HOST, port: PORT, exclusive: true }, () => resolve(true));
   });
 
   const brain = new BrainManager();
@@ -744,7 +753,9 @@ async function run() {
   } finally {
     if (wsClient) wsClient.close();
     await brain.stop();
-    await new Promise((resolve) => dummyBlocker.close(resolve));
+    if (occupiedByDummy && dummyBlocker) {
+      await new Promise((resolve) => dummyBlocker.close(resolve));
+    }
   }
 
   // Verify port closed and no stray freefall.exe or python.exe worker remains
@@ -754,8 +765,8 @@ async function run() {
   assert.equal(brain.isRunning(), false, 'BrainManager should report not running');
 
   if (process.platform === 'win32' && !process.env.FREEFALL_SMOKE_PORT) {
-    const strayPids = getWindowsStrayPids();
-    assert.equal(strayPids.length, 0, `Expected no stray freefall/python processes, found PIDs: ${strayPids.join(',')}`);
+    const strayPids = getWindowsStrayPids().filter((pid) => !preExistingPids.has(pid));
+    assert.equal(strayPids.length, 0, `Expected no new stray freefall/python processes, found PIDs: ${strayPids.join(',')}`);
   }
 
   console.log('[smoke] Brain stopped cleanly, fallback port closed, zero stray freefall/python processes.');
