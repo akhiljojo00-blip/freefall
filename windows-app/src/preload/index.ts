@@ -1,0 +1,77 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  ApiKeyName,
+  AppSnapshot,
+  FreefallAPI,
+  SaveSettingsInput,
+  SessionMode
+} from '../shared/ipcTypes';
+
+const api: FreefallAPI = {
+  getSnapshot: () => ipcRenderer.invoke('freefall:get-snapshot'),
+  onSnapshot: (listener: (snapshot: AppSnapshot) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: AppSnapshot) => {
+      listener(snapshot);
+    };
+    ipcRenderer.on('freefall:snapshot', handler);
+    return () => {
+      ipcRenderer.removeListener('freefall:snapshot', handler);
+    };
+  },
+  sendText: (text: string, options?: { replay?: boolean }) =>
+    ipcRenderer.invoke('freefall:send-text', text, options),
+  stopTask: () => ipcRenderer.invoke('freefall:stop-task'),
+  setMode: (mode: SessionMode) => ipcRenderer.invoke('freefall:set-mode', mode),
+  replyConfirm: (confirmId: string, approved: boolean) =>
+    ipcRenderer.invoke('freefall:reply-confirm', confirmId, approved),
+  dismissAnswer: () => ipcRenderer.invoke('freefall:dismiss-answer'),
+  dismissError: () => ipcRenderer.invoke('freefall:dismiss-error'),
+  copyText: (text: string) => ipcRenderer.invoke('freefall:copy-text', text),
+  toggleAlwaysOnTop: () => ipcRenderer.invoke('freefall:toggle-always-on-top'),
+  reconnect: () => ipcRenderer.invoke('freefall:reconnect'),
+  setDemoMode: (enabled: boolean) => ipcRenderer.invoke('freefall:set-demo-mode', enabled),
+  minimizeToTray: () => ipcRenderer.invoke('freefall:minimize-to-tray'),
+  quit: () => ipcRenderer.invoke('freefall:quit'),
+  setListening: (listening: boolean) => ipcRenderer.invoke('freefall:set-listening', listening),
+  sendAudioChunk: (chunk: ArrayBuffer) => ipcRenderer.send('freefall:audio-chunk', chunk),
+  endAudio: () => ipcRenderer.invoke('freefall:end-audio'),
+  reportAudioError: (message: string) => ipcRenderer.invoke('freefall:report-audio-error', message),
+  onTogglePtt: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on('freefall:toggle-ptt', handler);
+    return () => {
+      ipcRenderer.removeListener('freefall:toggle-ptt', handler);
+    };
+  },
+  onVoiceOut: (listener: (pcm16: ArrayBuffer) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, pcm16: ArrayBuffer) => {
+      listener(pcm16);
+    };
+    ipcRenderer.on('freefall:voice-out', handler);
+    return () => {
+      ipcRenderer.removeListener('freefall:voice-out', handler);
+    };
+  },
+  onClearAudio: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on('freefall:clear-audio', handler);
+    return () => {
+      ipcRenderer.removeListener('freefall:clear-audio', handler);
+    };
+  },
+  startLive: (speak: boolean) => ipcRenderer.invoke('freefall:live-start', speak),
+  stopLive: () => ipcRenderer.invoke('freefall:live-stop'),
+  setLiveSpeak: (speak: boolean) => ipcRenderer.invoke('freefall:live-speak', speak),
+  getSettings: () => ipcRenderer.invoke('freefall:get-settings'),
+  saveSettings: (input: SaveSettingsInput) => ipcRenderer.invoke('freefall:save-settings', input),
+  clearApiKey: (name: ApiKeyName) => ipcRenderer.invoke('freefall:clear-api-key', name),
+  onOpenSettings: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on('freefall:open-settings', handler);
+    return () => {
+      ipcRenderer.removeListener('freefall:open-settings', handler);
+    };
+  }
+};
+
+contextBridge.exposeInMainWorld('freefall', api);
