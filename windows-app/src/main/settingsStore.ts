@@ -209,7 +209,13 @@ export class SettingsStore {
     const demoMode = preset === 'fake:demo';
     const provider = this.config.providerModel.trim() || DEFAULT_MODELS[preset];
     const decider = 'local';
-    const stt = this.config.stt && this.config.stt !== 'off' ? this.config.stt : undefined;
+    const sttRaw = this.config.stt.trim();
+    const stt =
+      !sttRaw || sttRaw === 'off'
+        ? undefined
+        : sttRaw === 'hosted'
+          ? 'openai:gpt-4o-mini-transcribe'
+          : sttRaw;
 
     const extraEnv: Record<string, string> = {};
     for (const name of ['gemini', 'openrouter', 'openai'] as ApiKeyName[]) {

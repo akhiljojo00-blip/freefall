@@ -3,8 +3,10 @@ import type {
   ApiKeyName,
   AppSnapshot,
   FreefallAPI,
+  LocalSpeechModelId,
   SaveSettingsInput,
-  SessionMode
+  SessionMode,
+  SpeechModelProgressEvent
 } from '../shared/ipcTypes';
 
 const api: FreefallAPI = {
@@ -73,6 +75,21 @@ const api: FreefallAPI = {
     ipcRenderer.on('freefall:open-settings', handler);
     return () => {
       ipcRenderer.removeListener('freefall:open-settings', handler);
+    };
+  },
+  getSpeechModelsStatus: () => ipcRenderer.invoke('freefall:speech-models-status'),
+  installSpeechModel: (model: LocalSpeechModelId) =>
+    ipcRenderer.invoke('freefall:speech-model-install', model),
+  removeSpeechModel: (model: LocalSpeechModelId) =>
+    ipcRenderer.invoke('freefall:speech-model-remove', model),
+  cancelSpeechModelInstall: () => ipcRenderer.invoke('freefall:speech-model-cancel'),
+  onSpeechModelProgress: (listener: (ev: SpeechModelProgressEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, ev: SpeechModelProgressEvent) => {
+      listener(ev);
+    };
+    ipcRenderer.on('freefall:speech-model-progress', handler);
+    return () => {
+      ipcRenderer.removeListener('freefall:speech-model-progress', handler);
     };
   }
 };

@@ -3,11 +3,12 @@ import { FormEvent, useState } from 'react';
 interface AskBarProps {
   disabled: boolean;
   listening: boolean;
+  micLevel: number;
   onSubmit: (text: string) => void;
   onToggleMic: () => void;
 }
 
-export function AskBar({ disabled, listening, onSubmit, onToggleMic }: AskBarProps) {
+export function AskBar({ disabled, listening, micLevel, onSubmit, onToggleMic }: AskBarProps) {
   const [draft, setDraft] = useState('');
 
   const handleSubmit = (event: FormEvent) => {
@@ -18,12 +19,20 @@ export function AskBar({ disabled, listening, onSubmit, onToggleMic }: AskBarPro
     setDraft('');
   };
 
+  const ringSpread = listening ? Math.round(2 + micLevel * 8) : 0;
+  const ringAlpha = listening ? (0.2 + micLevel * 0.4).toFixed(2) : '0';
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       <form className="ask-field" onSubmit={handleSubmit}>
         <button
           type="button"
           className={`mic-circle${listening ? ' recording' : ''}`}
+          style={
+            listening
+              ? { boxShadow: `0 0 0 ${ringSpread}px rgba(255, 114, 70, ${ringAlpha})` }
+              : undefined
+          }
           disabled={disabled && !listening}
           onClick={onToggleMic}
           title={listening ? 'Stop listening (Ctrl+Shift+Space)' : 'Talk (Ctrl+Shift+Space)'}

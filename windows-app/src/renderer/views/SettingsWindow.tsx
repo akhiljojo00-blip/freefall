@@ -1,11 +1,25 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useState } from 'react';
 import type {
   ApiKeyName,
   AppSnapshot,
+  LocalSpeechModelId,
   ProviderPreset,
-  PublicSettings
+  PublicSettings,
+  SpeechModelProgressEvent,
+  SpeechModelsStatus
 } from '../../shared/ipcTypes';
 import { DropMark } from '../components/DropMark';
+
+const LOCAL_STT_MODELS: LocalSpeechModelId[] = [
+  'whisper:small',
+  'whisper:turbo',
+  'parakeet:v3',
+  'canary:180m-flash'
+];
+
+function isLocalModelId(value: string): value is LocalSpeechModelId {
+  return (LOCAL_STT_MODELS as string[]).includes(value);
+}
 
 type PaneId = 'general' | 'models' | 'voice' | 'safety' | 'shortcuts' | 'about';
 
@@ -50,10 +64,30 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
   const [openaiKey, setOpenaiKey] = useState('');
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [speechStatus, setSpeechStatus] = useState<SpeechModelsStatus | null>(null);
+  const [installProgress, setInstallProgress] = useState<SpeechModelProgressEvent | null>(null);
+  const [modelBusy, setModelBusy] = useState(false);
+
+  const refreshSpeechStatus = useCallback(async () => {
+    const status = await window.freefall.getSpeechModelsStatus();
+    setSpeechStatus(status);
+  }, []);
 
   useEffect(() => {
     void window.freefall.getSnapshot().then(setSnap);
     const unsub = window.freefall.onSnapshot(setSnap);
+    const unsubProg = window.freefall.onSpeechModelProgress((ev) => {
+      setInstallProgress(ev);
+      if (ev.state === 'ready' || ev.state === 'error' || ev.state === 'cancelled') {
+        setModelBusy(false);
+        void refreshSpeechStatus();
+        if (ev.state === 'ready') {
+          setNotice({ text: `Speech model ${ev.model} is ready.` });
+        } else if (ev.state === 'error') {
+          setNotice({ text: ev.message || `Failed to install ${ev.model}.`, isError: true });
+        }
+      }
+    });
     void window.freefall.getSettings().then((loaded) => {
       setSettings(loaded);
       setProviderPreset(loaded.providerPreset);
@@ -62,8 +96,12 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
       setFreefallBin(loaded.freefallBin);
       setOllamaBaseUrl(loaded.ollamaBaseUrl);
     });
-    return unsub;
-  }, []);
+    void refreshSpeechStatus();
+    return () => {
+      unsub();
+      unsubProg();
+    };
+  }, [refreshSpeechStatus]);
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault();
@@ -294,36 +332,137 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
               )}
 
               {pane === 'voice' && (
-                <div className="group-card">
-                  <span className="group-title">Speech-to-text</span>
-                  <label className="field">
-                    <span className="field-label">Transcription engine</span>
-                    <select className="field-input" value={stt} onChange={(e) => setStt(e.target.value)}>
-                      <option value="parakeet:v3">parakeet:v3 (on-device)</option>
-                      <option value="whisper-local">whisper-local (on-device)</option>
-                      <option value="openai:gpt-4o-mini-transcribe">openai:gpt-4o-mini-transcribe (hosted)</option>
-                      <option value="off">Off</option>
-                    </select>
-                    <span className="field-help">
-                      Audio is captured in 24 kHz mono PCM16 only while Push-to-Talk or Live mode is active.
-                    </span>
-                  </label>
-                  <div className="settings-row">
-                    <div>
-                      <div className="field-label">Spoken Live replies</div>
-                      <div className="field-help">Play incoming agent voice audio during Live sessions.</div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={Boolean(snap?.live.speak)}
-                      className={`canopy-switch${snap?.live.speak ? ' on' : ''}`}
-                      onClick={() => void window.freefall.setLiveSpeak(!snap?.live.speak)}
-                    >
-                      <span className="canopy-thumb" />
-                    </button>
+                <>
+                  <div className="group-card">
+                    <span className="group-title">Speech-to-text</span>
+                    <label className="field">
+                      <span className="field-label">Transcription engine</span>
+                      <select className="field-input" value={stt} onChange={(e) => setStt(e.target.value)}>
+                        <option value="whisper:small">whisper:small (local, lightweight)</option>
+                        <option value="whisper:turbo">whisper:turbo (local, fast)</option>
+                        <option value="parakeet:v3">parakeet:v3 (local, default)</option>
+                        <option value="canary:180m-flash">canary:180m-flash (local)</option>
+                        <option value="hosted">hosted (cloud STT)</option>
+                        <option value="off">off</option>
+                      </select>
+                      <span className="field-help">
+                        Audio is captured in 24 kHz mono PCM16 only while Push-to-Talk or Live mode is active.
+                      </span>
+                    </label>
+
+                    {isLocalModelId(stt) && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <div className="settings-row">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span className="field-label">Model status</span>
+                            {speechStatus?.needsRuntime ? (
+                              <span className="badge">needs-runtime</span>
+                            ) : !speechStatus ? (
+                              <span className="badge">Checking…</span>
+                            ) : speechStatus.models[stt] === 'ready' ? (
+                              <span className="badge done">Installed</span>
+                            ) : (
+                              <span className="badge">Missing</span>
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            {modelBusy && installProgress?.model === stt ? (
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                onClick={() => void window.freefall.cancelSpeechModelInstall()}
+                              >
+                                Cancel
+                              </button>
+                            ) : speechStatus?.models[stt] === 'ready' ? (
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                disabled={modelBusy}
+                                onClick={() => {
+                                  setModelBusy(true);
+                                  void window.freefall.removeSpeechModel(stt).then((res) => {
+                                    setModelBusy(false);
+                                    if (!res.ok) {
+                                      setNotice({
+                                        text: res.error || `Failed to remove ${stt}.`,
+                                        isError: true
+                                      });
+                                    } else {
+                                      setNotice({ text: `Removed ${stt}.` });
+                                    }
+                                    void refreshSpeechStatus();
+                                  });
+                                }}
+                              >
+                                Remove
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn-primary"
+                                disabled={modelBusy || Boolean(speechStatus?.needsRuntime)}
+                                onClick={() => {
+                                  setModelBusy(true);
+                                  setInstallProgress({ model: stt, state: 'progress', progress: 0 });
+                                  void window.freefall.installSpeechModel(stt);
+                                }}
+                              >
+                                Download
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="link-btn"
+                              onClick={() => void refreshSpeechStatus()}
+                            >
+                              Refresh
+                            </button>
+                          </div>
+                        </div>
+
+                        {speechStatus?.needsRuntime && (
+                          <div className="live-error">
+                            Local STT runtime is missing in the active Python environment. Auto-detect prefers repo-local <span className="mono">.venv</span> (Python 3.13 + <span className="mono">local-stt</span>).
+                          </div>
+                        )}
+
+                        {installProgress && installProgress.model === stt && installProgress.state === 'progress' && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            <div className="progress-track">
+                              <div
+                                className="progress-fill"
+                                style={{ width: `${Math.round(installProgress.progress * 100)}%` }}
+                              />
+                            </div>
+                            <span className="field-help mono">
+                              Downloading {stt}… {Math.round(installProgress.progress * 100)}%
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                </div>
+
+                  <div className="group-card">
+                    <span className="group-title">Live voice</span>
+                    <div className="settings-row">
+                      <div>
+                        <div className="field-label">Spoken Live replies</div>
+                        <div className="field-help">Play incoming agent voice audio during Live sessions.</div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(snap?.live.speak)}
+                        className={`canopy-switch${snap?.live.speak ? ' on' : ''}`}
+                        onClick={() => void window.freefall.setLiveSpeak(!snap?.live.speak)}
+                      >
+                        <span className="canopy-thumb" />
+                      </button>
+                    </div>
+                  </div>
+                </>
               )}
 
               {pane === 'safety' && (
@@ -346,9 +485,15 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
                   <div className="settings-row">
                     <div>
                       <div className="field-label">Drive mode</div>
-                      <div className="field-help">Locked in this Windows build; only Dry-run and Guide are active.</div>
+                      <div className="field-help">
+                        {providerPreset === 'fake:demo'
+                          ? 'Disabled while Demo model is selected. Switch to Gemini, OpenRouter, or Ollama to unlock.'
+                          : 'Unlocked via SendInput worker. Press Ctrl+Alt+X to abort any active batch immediately.'}
+                      </div>
                     </div>
-                    <span className="badge">Locked</span>
+                    <span className={`badge${providerPreset === 'fake:demo' ? '' : ' done'}`}>
+                      {providerPreset === 'fake:demo' ? 'Locked (Demo)' : 'Unlocked'}
+                    </span>
                   </div>
                 </div>
               )}

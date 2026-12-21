@@ -23,11 +23,17 @@ export interface ResolvedBrainCommand {
   label: string;
 }
 
+export interface ResolvedExecutable {
+  command: string;
+  baseArgs: string[];
+  label: string;
+}
+
 const START_TIMEOUT_MS = 60_000;
 const POLL_INTERVAL_MS = 200;
 const MAX_LOG_LINES = 200;
 
-function isExecutableFile(filePath: string): boolean {
+export function isExecutableFile(filePath: string): boolean {
   try {
     return fs.statSync(filePath).isFile();
   } catch {
@@ -51,6 +57,23 @@ function parsePythonDirVersion(dirName: string): number {
   const match = /^Python(\d+)$/i.exec(dirName);
   if (!match) return -1;
   return Number.parseInt(match[1], 10);
+}
+
+function findRepoVenvFile(relativeWin: string[]): string | null {
+  // Check relative to compiled dist/main (windows-app/dist/main -> repo root)
+  // and relative to cwd (windows-app -> repo root).
+  const candidateRoots = [
+    path.resolve(__dirname, '..', '..', '..'),
+    path.resolve(process.cwd(), '..'),
+    process.cwd()
+  ];
+  for (const root of candidateRoots) {
+    const candidate = path.join(root, '.venv', ...relativeWin);
+    if (isExecutableFile(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 function findAppDataFreefallExe(): string | null {
@@ -78,13 +101,92 @@ function findAppDataFreefallExe(): string | null {
 }
 
 /**
- * Dynamically resolve the Freefall brain command without hardcoding user paths.
+ * Dynamically resolve the Freefall CLI executable without hardcoding user paths.
  * Priority:
- *   1. Explicit binOverride / FREEFALL_BIN env var
- *   2. freefall.exe on system PATH
- *   3. %APPDATA%\Python\Python*\Scripts\freefall.exe (highest version first)
- *   4. Fallback: python -B -m freefall.cli (without -I so user site-packages stay visible)
+ *   1. User Settings custom binOverride or FREEFALL_BIN env var
+ *   2. Repo-local virtual environment: ..\.venv\Scripts\freefall.exe
+ *   3. freefall.exe on system PATH
+ *   4. %APPDATA%\Python\Python*\Scripts\freefall.exe (highest version first)
+ *   5. Fallback: python -B -m freefall.cli (no -I so user site-packages stay visible)
  */
+export function resolveFreefallExecutable(binOverride?: string): ResolvedExecutable {
+  const override = (binOverride || process.env.FREEFALL_BIN || '').trim();
+  if (override) {
+    if (/[\0\r\n]/.test(override)) {
+      throw new Error('Invalid FREEFALL_BIN path: contains control characters.');
+    }
+    if (!isExecutableFile(override)) {
+      throw new Error(`Configured FREEFALL_BIN path does not exist or is not a file: ${override}`);
+    }
+    if (override.toLowerCase().endsWith('.py')) {
+      const py = findRepoVenvFile(['Scripts', 'python.exe']) || findInPath('python.exe') || 'python';
+      return {
+        command: py,
+        baseArgs: ['-B', override],
+        label: `${py} -B ${override}`
+      };
+    }
+    return {
+      command: override,
+      baseArgs: [],
+      label: override
+    };
+  }
+
+  if (process.platform === 'win32') {
+    const venvExe = findRepoVenvFile(['Scripts', 'freefall.exe']);
+    if (venvExe) {
+      return { command: venvExe, baseArgs: [], label: venvExe };
+    }
+  } else {
+    const venvBin = findRepoVenvFile(['bin', 'freefall']);
+    if (venvBin) {
+      return { command: venvBin, baseArgs: [], label: venvBin };
+    }
+  }
+
+  const onPath = findInPath(process.platform === 'win32' ? 'freefall.exe' : 'freefall');
+  if (onPath) {
+    return { command: onPath, baseArgs: [], label: onPath };
+  }
+
+  if (process.platform === 'win32') {
+    const appDataExe = findAppDataFreefallExe();
+    if (appDataExe) {
+      return { command: appDataExe, baseArgs: [], label: appDataExe };
+    }
+  }
+
+  const pythonFallback =
+    findRepoVenvFile(['Scripts', 'python.exe']) ||
+    findInPath('python.exe') ||
+    findInPath('python') ||
+    'python';
+  return {
+    command: pythonFallback,
+    baseArgs: ['-B', '-m', 'freefall.cli'],
+    label: `${pythonFallback} -B -m freefall.cli`
+  };
+}
+
+/**
+ * Resolve the Python interpreter corresponding to the active Freefall environment
+ * (used for the Drive mode Windows input worker).
+ */
+export function resolvePythonExecutable(binOverride?: string): string {
+  const override = (binOverride || process.env.FREEFALL_BIN || '').trim();
+  if (override && isExecutableFile(override)) {
+    const siblingPy = path.join(path.dirname(override), 'python.exe');
+    if (isExecutableFile(siblingPy)) return siblingPy;
+  }
+  const venvPy =
+    process.platform === 'win32'
+      ? findRepoVenvFile(['Scripts', 'python.exe'])
+      : findRepoVenvFile(['bin', 'python']);
+  if (venvPy) return venvPy;
+  return findInPath('python.exe') || findInPath('python') || 'python';
+}
+
 export function resolveBrainCommand(options: {
   host: string;
   port: number;
@@ -126,46 +228,11 @@ export function resolveBrainCommand(options: {
     serveArgs.push('--stt', options.stt);
   }
 
-  const override = (options.binOverride || process.env.FREEFALL_BIN || '').trim();
-  if (override) {
-    if (/[\0\r\n]/.test(override)) {
-      throw new Error('Invalid FREEFALL_BIN path: contains control characters.');
-    }
-    if (!isExecutableFile(override)) {
-      throw new Error(`Configured FREEFALL_BIN path does not exist or is not a file: ${override}`);
-    }
-    if (override.toLowerCase().endsWith('.py')) {
-      const py = findInPath('python.exe') || 'python';
-      return {
-        command: py,
-        args: ['-B', override, ...serveArgs],
-        label: `${py} -B ${override}`
-      };
-    }
-    return {
-      command: override,
-      args: serveArgs,
-      label: override
-    };
-  }
-
-  const onPath = findInPath(process.platform === 'win32' ? 'freefall.exe' : 'freefall');
-  if (onPath) {
-    return { command: onPath, args: serveArgs, label: onPath };
-  }
-
-  if (process.platform === 'win32') {
-    const appDataExe = findAppDataFreefallExe();
-    if (appDataExe) {
-      return { command: appDataExe, args: serveArgs, label: appDataExe };
-    }
-  }
-
-  const pythonFallback = findInPath('python.exe') || findInPath('python') || 'python';
+  const exe = resolveFreefallExecutable(options.binOverride);
   return {
-    command: pythonFallback,
-    args: ['-B', '-m', 'freefall.cli', ...serveArgs],
-    label: `${pythonFallback} -B -m freefall.cli`
+    command: exe.command,
+    args: [...exe.baseArgs, ...serveArgs],
+    label: exe.label
   };
 }
 
@@ -340,7 +407,6 @@ export class BrainManager {
     this.ownerToken = null;
     if (!child) return;
 
-    // Closing stdin triggers cli.exit_with_app() to cleanly terminate the brain.
     try {
       child.stdin?.end();
       child.stdin?.destroy();

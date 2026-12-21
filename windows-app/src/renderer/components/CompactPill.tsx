@@ -4,6 +4,7 @@ interface CompactPillProps {
   label: string;
   dropState: DropVisualState;
   listening: boolean;
+  micLevel: number;
   capturing: boolean;
   disabled: boolean;
   onExpand: () => void;
@@ -14,12 +15,15 @@ export function CompactPill({
   label,
   dropState,
   listening,
+  micLevel,
   capturing,
   disabled,
   onExpand,
   onToggleMic
 }: CompactPillProps) {
   const shellClass = `pill-shell drag-region${listening ? ' listening' : ''}${capturing ? ' capturing' : ''}`;
+  const ringSpread = listening ? Math.round(2 + micLevel * 7) : 0;
+  const ringAlpha = listening ? (0.2 + micLevel * 0.4).toFixed(2) : '0';
 
   return (
     <div className={shellClass} onDoubleClick={onExpand} title="Double-click or press expand to open Freefall">
@@ -29,7 +33,13 @@ export function CompactPill({
         <button
           type="button"
           className={`mic-circle${listening ? ' recording' : ''}`}
-          style={{ width: 26, height: 26 }}
+          style={{
+            width: 26,
+            height: 26,
+            ...(listening
+              ? { boxShadow: `0 0 0 ${ringSpread}px rgba(255, 114, 70, ${ringAlpha})` }
+              : {})
+          }}
           disabled={disabled && !listening}
           onClick={onToggleMic}
           title={listening ? 'Stop Push-to-Talk' : 'Push-to-Talk (Ctrl+Shift+Space)'}

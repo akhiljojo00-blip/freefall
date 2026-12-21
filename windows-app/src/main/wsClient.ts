@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks';
 import WebSocket from 'ws';
 import {
   buildEnvelope,
+  ClientStatePayload,
   CommandResultPayload,
   CommandsData,
   ConfirmReplyPayload,
@@ -26,7 +27,8 @@ import {
   SayData,
   SessionCreatedData,
   SessionCreatePayload,
-  TaskUpdatedData
+  TaskUpdatedData,
+  WireCommand
 } from './protocol';
 
 export interface BrainEventCallbacks {
@@ -42,6 +44,10 @@ export interface BrainEventCallbacks {
   onVoiceOut: (pcm16: Buffer) => void;
   onError: (data: ErrorData) => void;
   onClose: (code: number, reason: string) => void;
+  onExecuteCommand?: (
+    cmd: WireCommand,
+    mode: ProtocolMode
+  ) => Promise<{ ok: boolean; error?: string; observed?: Record<string, unknown> }>;
   onLog?: (line: string) => void;
 }
 
@@ -88,6 +94,7 @@ export class FreefallWsClient {
     url: string;
     ownerToken: string | null;
     mode: ProtocolMode;
+    allowDrive?: boolean;
     displays: DisplayInfo[];
   }): Promise<SessionCreatedData> {
     this.close();
@@ -96,6 +103,8 @@ export class FreefallWsClient {
     this.mediaSeq = 0;
     this.mode = options.mode;
     this.expectedBrainProof = null;
+    const allowDrive = options.allowDrive === true;
+    const driveConsent = allowDrive && options.mode === 'drive';
 
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -115,14 +124,17 @@ export class FreefallWsClient {
       };
 
       ws.on('open', () => {
+        const modes: ProtocolMode[] = allowDrive
+          ? ['dry-run', 'guide', 'drive']
+          : ['dry-run', 'guide'];
         const createData: SessionCreatePayload = {
-          client: 'Freefall.windows-app/0.2',
+          client: 'Freefall.windows-app/0.3',
           displays: options.displays,
-          modes: ['dry-run', 'guide'],
+          modes,
           mode: options.mode,
-          input_backend: 'dry-run',
+          input_backend: driveConsent ? 'sendinput' : 'dry-run',
           capabilities: ['live', 'voice.out'],
-          drive_consent: false,
+          drive_consent: driveConsent,
           capture: 'screen',
           confirmations: true,
           platform: 'windows'
@@ -232,19 +244,7 @@ export class FreefallWsClient {
       case 'computer.commands': {
         const cmdData = data as unknown as CommandsData;
         this.callbacks.onCommands(cmdData);
-        // Milestone 1 & 2 operate in dry-run / guide mode: acknowledge without posting OS input.
-        const results: CommandResultPayload[] = (cmdData.cmds || []).map((cmd) => ({
-          cmd_id: cmd.cmd_id,
-          ok: true,
-          at: this.now(),
-          observed: {
-            via: this.mode === 'guide' ? 'noop' : 'dry-run',
-            planned: [cmd.line]
-          }
-        }));
-        if (results.length > 0) {
-          this.sendJson('computer.command.results', { results });
-        }
+        void this.handleCommands(cmdData.cmds || []);
         break;
       }
       case 'confirm.request':
@@ -265,6 +265,42 @@ export class FreefallWsClient {
       default:
         break;
     }
+  }
+
+  private async handleCommands(cmds: WireCommand[]): Promise<void> {
+    if (cmds.length === 0) return;
+    const results: CommandResultPayload[] = [];
+    for (const cmd of cmds) {
+      if (this.mode === 'drive' && this.callbacks.onExecuteCommand) {
+        const res = await this.callbacks.onExecuteCommand(cmd, this.mode);
+        const entry: CommandResultPayload = {
+          cmd_id: cmd.cmd_id,
+          ok: res.ok,
+          at: this.now()
+        };
+        if (res.error) entry.error = res.error;
+        if (res.observed) entry.observed = res.observed;
+        results.push(entry);
+        if (!res.ok) break;
+      } else {
+        results.push({
+          cmd_id: cmd.cmd_id,
+          ok: true,
+          at: this.now(),
+          observed: {
+            via: this.mode === 'guide' ? 'noop' : 'dry-run',
+            planned: [cmd.line]
+          }
+        });
+      }
+    }
+    if (results.length > 0) {
+      this.sendJson('computer.command.results', { results });
+    }
+  }
+
+  sendClientState(state: ClientStatePayload): void {
+    this.sendJson('client.state', state);
   }
 
   private sendJson(type: string, data: object): void {

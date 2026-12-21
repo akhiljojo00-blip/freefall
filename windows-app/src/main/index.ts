@@ -10,10 +10,11 @@ import {
   Tray
 } from 'electron';
 import path from 'node:path';
-import type {
+import {
   ActiveTask,
   ApiKeyName,
   AppSnapshot,
+  LocalSpeechModelId,
   SaveSettingsInput,
   SessionMode
 } from '../shared/ipcTypes';
@@ -21,6 +22,8 @@ import { BrainManager } from './brainManager';
 import type { DisplayInfo } from './protocol';
 import { ScreenCaptureService } from './screenCapture';
 import { SettingsStore } from './settingsStore';
+import { isAllowedLocalModel, SpeechModelManager } from './speechModelManager';
+import { WindowsRunner } from './windowsRunner';
 import { FreefallWsClient } from './wsClient';
 
 const HOST = '127.0.0.1';
@@ -47,7 +50,10 @@ let transcriptSeq = 0;
 let lastExpandedBounds: { x: number; y: number } | null = null;
 
 const brain = new BrainManager();
+const speechModels = new SpeechModelManager();
+const windowsRunner = new WindowsRunner();
 let settingsStore: SettingsStore | null = null;
+let lastFrameSize = { width: 1920, height: 1080 };
 
 function initialLiveStatus() {
   return {
@@ -98,6 +104,14 @@ const wsClient = new FreefallWsClient({
       voiceLocal: created.voice_local === true,
       demoMode: state.demoMode
     };
+    const driveConsent = state.mode === 'drive' && !state.demoMode;
+    if (driveConsent) {
+      wsClient.sendClientState({
+        held: [],
+        pointer: { x: 0, y: 0 },
+        drive_consent: true
+      });
+    }
     pushSnapshot();
   },
   onLabel: (data) => {
@@ -240,6 +254,25 @@ const wsClient = new FreefallWsClient({
     };
     pushSnapshot();
   },
+  onExecuteCommand: async (cmd, mode) => {
+    if (mode !== 'drive' || state.demoMode) {
+      return { ok: true, observed: { via: mode === 'guide' ? 'noop' : 'dry-run', planned: [cmd.line] } };
+    }
+    const primary = screen.getPrimaryDisplay();
+    const binOverride = settingsStore?.getPublicSettings().freefallBin || undefined;
+    return windowsRunner.execute(
+      cmd.line,
+      {
+        width: lastFrameSize.width,
+        height: lastFrameSize.height,
+        originX: primary.bounds.x,
+        originY: primary.bounds.y,
+        scale: primary.scaleFactor,
+        display: 1
+      },
+      binOverride
+    );
+  },
   onClose: (code, reason) => {
     capture.stop();
     clearRendererAudio();
@@ -261,6 +294,7 @@ const wsClient = new FreefallWsClient({
 const capture = new ScreenCaptureService({
   getClock: () => wsClient.now(),
   onFrame: (frame) => {
+    lastFrameSize = { width: frame.width, height: frame.height };
     wsClient.sendScreenFrame(frame);
   },
   onStateChange: (capturing) => {
@@ -391,6 +425,10 @@ async function startAndConnect(): Promise<void> {
         extraEnv: {}
       };
   state.demoMode = resolvedCfg.demoMode;
+  if (state.demoMode && state.mode === 'drive') {
+    state.mode = 'dry-run';
+  }
+  windowsRunner.resetAbort();
   state.connection = 'starting-brain';
   state.connectionNote = resolvedCfg.demoMode
     ? 'Starting Freefall brain (fake:demo mode)...'
@@ -429,6 +467,7 @@ async function startAndConnect(): Promise<void> {
       url: WS_URL,
       ownerToken: started.ownerToken,
       mode: state.mode,
+      allowDrive: !state.demoMode,
       displays: getDisplays()
     });
   } catch (err) {
@@ -442,6 +481,7 @@ async function startAndConnect(): Promise<void> {
 }
 
 function stopActiveTask(): void {
+  windowsRunner.abort();
   capture.stop();
   clearRendererAudio();
   clearPendingConfirm(true);
@@ -545,6 +585,7 @@ function createWindow(): void {
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
+    ...(process.platform === 'win32' ? { backgroundMaterial: 'acrylic' as const } : {}),
     hasShadow: true,
     resizable: false,
     maximizable: false,
@@ -595,6 +636,7 @@ function openSettingsWindow(): void {
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
+    ...(process.platform === 'win32' ? { backgroundMaterial: 'acrylic' as const } : {}),
     hasShadow: true,
     resizable: false,
     maximizable: false,
@@ -673,7 +715,8 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('freefall:set-mode', async (_event, mode: unknown) => {
-    if (mode !== 'dry-run' && mode !== 'guide') return;
+    if (mode !== 'dry-run' && mode !== 'guide' && mode !== 'drive') return;
+    if (mode === 'drive' && state.demoMode) return;
     const nextMode: SessionMode = mode;
     if (nextMode === state.mode) return;
     state.mode = nextMode;
@@ -859,9 +902,56 @@ function registerIpc(): void {
     state.live = { ...state.live, speak };
     pushSnapshot();
   });
+
+  // Local speech model management IPC
+  ipcMain.handle('freefall:speech-models-status', async () => {
+    const binOverride = settingsStore?.getPublicSettings().freefallBin || undefined;
+    return speechModels.status(binOverride);
+  });
+
+  ipcMain.handle('freefall:speech-model-install', async (_event, model: unknown) => {
+    if (!isAllowedLocalModel(model)) {
+      return {
+        model: 'parakeet:v3' as LocalSpeechModelId,
+        state: 'error' as const,
+        progress: 0,
+        message: 'Unsupported speech model.'
+      };
+    }
+    const binOverride = settingsStore?.getPublicSettings().freefallBin || undefined;
+    const result = await speechModels.install(model, binOverride, (ev) => {
+      if (settingsWindow && !settingsWindow.isDestroyed()) {
+        settingsWindow.webContents.send('freefall:speech-model-progress', ev);
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('freefall:speech-model-progress', ev);
+      }
+    });
+    if (result.state === 'ready') {
+      const current = settingsStore?.getPublicSettings();
+      if (current && current.stt === model) {
+        await startAndConnect();
+      }
+    }
+    return result;
+  });
+
+  ipcMain.handle('freefall:speech-model-remove', async (_event, model: unknown) => {
+    if (!isAllowedLocalModel(model)) {
+      return { ok: false, error: 'Unsupported speech model.' };
+    }
+    const binOverride = settingsStore?.getPublicSettings().freefallBin || undefined;
+    return speechModels.remove(model, binOverride);
+  });
+
+  ipcMain.handle('freefall:speech-model-cancel', () => {
+    speechModels.cancel();
+  });
 }
 
 async function shutdown(): Promise<void> {
+  speechModels.cancel();
+  windowsRunner.stop();
   capture.stop();
   clearRendererAudio();
   clearPendingConfirm(true);

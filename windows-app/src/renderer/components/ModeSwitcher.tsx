@@ -11,7 +11,7 @@ const MODE_NOTES: Record<SessionMode, string> = {
   'dry-run': 'Shows what it would do. Nothing is clicked.',
   guide: 'Explains and points. You do the clicking; it never acts.',
   background: 'Acts in a target app while you keep working.',
-  drive: 'Uses your real mouse and keyboard. Locked in this build.'
+  drive: 'Uses your real mouse and keyboard via SendInput. Press Ctrl+Alt+X to stop.'
 };
 
 export function ModeSwitcher({ mode, demoMode, disabled, onChange }: ModeSwitcherProps) {
@@ -36,9 +36,14 @@ export function ModeSwitcher({ mode, demoMode, disabled, onChange }: ModeSwitche
         </button>
         <button
           type="button"
-          className="mode-seg"
-          disabled
-          title="Drive mode is locked until full Windows consent execution is enabled"
+          className={`mode-seg${mode === 'drive' ? ' active' : ''}`}
+          disabled={disabled || demoMode}
+          onClick={() => onChange('drive')}
+          title={
+            demoMode
+              ? 'Switch to Gemini, OpenRouter, or Ollama in Settings to unlock Drive mode'
+              : MODE_NOTES.drive
+          }
         >
           Drive
         </button>

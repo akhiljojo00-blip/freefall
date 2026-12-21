@@ -11,11 +11,16 @@ export class AudioCaptureController {
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private active = false;
 
+  private level = 0;
+
   isActive(): boolean {
     return this.active;
   }
 
-  async start(onChunk: (pcm16: ArrayBuffer) => void): Promise<void> {
+  async start(
+    onChunk: (pcm16: ArrayBuffer) => void,
+    onLevel?: (level: number) => void
+  ): Promise<void> {
     if (this.active) return;
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -51,6 +56,20 @@ export class AudioCaptureController {
       const worklet = new AudioWorkletNode(context, 'pcm-24k-processor');
       worklet.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
         if (event.data && event.data.byteLength > 0) {
+          if (onLevel) {
+            const view = new DataView(event.data);
+            const count = Math.floor(event.data.byteLength / 2);
+            let sumSq = 0;
+            for (let i = 0; i < count; i++) {
+              const s = view.getInt16(i * 2, true) / 0x8000;
+              sumSq += s * s;
+            }
+            const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+            // Boost speech range and smooth slightly for crisp visual feedback.
+            const normalized = Math.min(1, rms * 5.2);
+            this.level = this.level * 0.55 + normalized * 0.45;
+            onLevel(this.level);
+          }
           onChunk(event.data);
         }
       };

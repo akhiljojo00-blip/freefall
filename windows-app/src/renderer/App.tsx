@@ -48,6 +48,7 @@ export default function App() {
 
 function CompanionApp() {
   const [snap, setSnap] = useState<AppSnapshot | null>(null);
+  const [micLevel, setMicLevel] = useState(0);
   const captureRef = useRef<AudioCaptureController | null>(null);
   const playbackRef = useRef<VoicePlaybackQueue | null>(null);
   const listeningRef = useRef(false);
@@ -56,6 +57,7 @@ function CompanionApp() {
     const capture = captureRef.current;
     const wasActive = listeningRef.current || Boolean(capture?.isActive());
     listeningRef.current = false;
+    setMicLevel(0);
     capture?.stop();
     if (wasActive && sendEnd) {
       await window.freefall.endAudio();
@@ -75,11 +77,17 @@ function CompanionApp() {
     try {
       listeningRef.current = true;
       await window.freefall.setListening(true);
-      await captureRef.current.start((chunk) => {
-        window.freefall.sendAudioChunk(chunk);
-      });
+      await captureRef.current.start(
+        (chunk) => {
+          window.freefall.sendAudioChunk(chunk);
+        },
+        (level) => {
+          setMicLevel(level);
+        }
+      );
     } catch (err) {
       listeningRef.current = false;
+      setMicLevel(0);
       const msg = err instanceof Error ? err.message : String(err);
       await window.freefall.reportAudioError(msg);
     }
@@ -147,6 +155,7 @@ function CompanionApp() {
         label={pillStatusText(snap)}
         dropState={dropState}
         listening={snap.listening}
+        micLevel={micLevel}
         capturing={snap.capturing}
         disabled={!connected || busy}
         onExpand={() => void window.freefall.setPillMode(false)}
@@ -220,6 +229,7 @@ function CompanionApp() {
         <AskBar
           disabled={!connected || busy}
           listening={snap.listening}
+          micLevel={micLevel}
           onSubmit={(text) => void window.freefall.sendText(text)}
           onToggleMic={() => void togglePtt()}
         />

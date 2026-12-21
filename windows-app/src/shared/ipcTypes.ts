@@ -4,6 +4,28 @@ export type ProviderPreset = 'fake:demo' | 'gemini' | 'openrouter' | 'ollama';
 
 export type ApiKeyName = 'gemini' | 'openrouter' | 'openai';
 
+export type LocalSpeechModelId =
+  | 'parakeet:v3'
+  | 'canary:180m-flash'
+  | 'whisper:small'
+  | 'whisper:turbo';
+
+export type SpeechModelInstallState = 'ready' | 'missing' | 'unknown';
+
+export interface SpeechModelsStatus {
+  available: boolean;
+  needsRuntime: boolean;
+  models: Record<LocalSpeechModelId, SpeechModelInstallState>;
+  error: string | null;
+}
+
+export interface SpeechModelProgressEvent {
+  model: LocalSpeechModelId;
+  state: 'progress' | 'ready' | 'error' | 'cancelled';
+  progress: number;
+  message?: string;
+}
+
 export interface PublicSettings {
   providerPreset: ProviderPreset;
   providerModel: string;
@@ -120,7 +142,7 @@ export interface FreefallAPI {
   setDemoMode(enabled: boolean): Promise<void>;
   minimizeToTray(): Promise<void>;
   quit(): Promise<void>;
-  // Milestone 2: Push-to-Talk & Live audio
+  // Push-to-Talk & Live audio
   setListening(listening: boolean): Promise<void>;
   sendAudioChunk(chunk: ArrayBuffer): void;
   endAudio(): Promise<void>;
@@ -131,7 +153,7 @@ export interface FreefallAPI {
   startLive(speak: boolean): Promise<void>;
   stopLive(): Promise<void>;
   setLiveSpeak(speak: boolean): Promise<void>;
-  // Milestone 3: Settings & navigation
+  // Settings & navigation
   getSettings(): Promise<PublicSettings>;
   saveSettings(input: SaveSettingsInput): Promise<PublicSettings>;
   clearApiKey(name: ApiKeyName): Promise<PublicSettings>;
@@ -139,6 +161,12 @@ export interface FreefallAPI {
   closeSettingsWindow(): Promise<void>;
   setPillMode(pill: boolean): Promise<void>;
   onOpenSettings(listener: () => void): () => void;
+  // Local speech model management
+  getSpeechModelsStatus(): Promise<SpeechModelsStatus>;
+  installSpeechModel(model: LocalSpeechModelId): Promise<SpeechModelProgressEvent>;
+  removeSpeechModel(model: LocalSpeechModelId): Promise<{ ok: boolean; error?: string }>;
+  cancelSpeechModelInstall(): Promise<void>;
+  onSpeechModelProgress(listener: (ev: SpeechModelProgressEvent) => void): () => void;
 }
 
 declare global {
