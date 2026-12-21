@@ -430,6 +430,12 @@ function CompanionApp() {
           </div>
         )}
 
+        {snap.fallbackNotice && (
+          <div className="banner" role="status">
+            <span className="banner-msg">{snap.fallbackNotice}</span>
+          </div>
+        )}
+
         {snap.pausedByUser && (
           <div className="banner demo" role="status">
             <span className="banner-msg">

@@ -34,6 +34,7 @@ import {
 import { BrainManager } from './brainManager';
 import { classifyProviderError } from './errorClassifier';
 import { LogRingBuffer, redactSecrets } from './logRedactor';
+import { extractTransientStatus, getFallbackModel } from './modelFallback';
 import { OverlayWindowManager } from './overlayWindow';
 import type { DisplayInfo } from './protocol';
 import { ScreenCaptureService } from './screenCapture';
@@ -73,6 +74,12 @@ let shutdownPromise: Promise<void> | null = null;
 let transcriptSeq = 0;
 let mediaPermissionHandlersRegistered = false;
 let cachedSpeechStatus: SpeechModelsStatus | null = null;
+let sessionFallbackProvider: string | null = null;
+let lastSubmittedText: string | null = null;
+let lastSubmittedReplay = false;
+const attemptedProviders = new Set<string>();
+let fallbackInFlight = false;
+let pendingReplayAfterFallback: { text: string; replay: boolean } | null = null;
 
 // Remember the user's dragged bottom-right anchor offset if moved.
 let lastExpandedBounds: { x: number; y: number } | null = null;
@@ -164,6 +171,7 @@ const state: AppSnapshot = {
   lastError: null,
   pausedByUser: false,
   pauseReason: null,
+  fallbackNotice: null,
   focusContext: null,
   pttNotice: null,
   diagnostics: initialDiagnostics(),
@@ -310,6 +318,15 @@ const wsClient = new FreefallWsClient({
         pointer: { x: 0, y: 0 },
         drive_consent: true
       });
+    }
+    if (pendingReplayAfterFallback) {
+      const replayReq = pendingReplayAfterFallback;
+      pendingReplayAfterFallback = null;
+      fallbackInFlight = false;
+      windowsRunner.resetAbort();
+      capture.start();
+      wsClient.sendText(replayReq.text, replayReq.replay ? { replay: true } : undefined);
+      appendLog(`[fallback] Replayed prompt once on ${created.provider ?? sessionFallbackProvider ?? 'fallback'}.`);
     }
     pushSnapshot();
   },
@@ -539,6 +556,9 @@ const wsClient = new FreefallWsClient({
         (state.currentTask.state !== 'active' && state.currentTask.state !== 'queued'))
     ) {
       capture.stop();
+    }
+    if (tryTriggerModelFallback(data.code, data.message)) {
+      return;
     }
     setLastError(data.code, data.message);
     appendLog(`[brain:error:${data.code}] ${data.message}`);
@@ -815,12 +835,77 @@ function surfaceBrainLog(line: string): void {
       lower.includes('missingkey'));
   if (isFailure) {
     const cleaned = sanitizeText(line.replace(/^\[stderr\]\s*/, '')).slice(0, 240);
+    if (tryTriggerModelFallback('brain', cleaned)) {
+      return;
+    }
     // Avoid overwriting a richer protocol error that just arrived.
     if (!state.lastError || Date.now() - state.lastError.at > 500) {
       setLastError('brain', cleaned);
       pushSnapshot();
     }
   }
+}
+
+function resetFallbackState(): void {
+  sessionFallbackProvider = null;
+  attemptedProviders.clear();
+  fallbackInFlight = false;
+  pendingReplayAfterFallback = null;
+  state.fallbackNotice = null;
+}
+
+function tryTriggerModelFallback(code: string, message: string): boolean {
+  if (fallbackInFlight || !lastSubmittedText || !settingsStore) {
+    return false;
+  }
+  const pub = settingsStore.getPublicSettings();
+  if (!pub.autoFallback) {
+    return false;
+  }
+  const status = extractTransientStatus(code, message);
+  if (!status) {
+    return false;
+  }
+  const resolved = settingsStore.getResolvedBrainConfig();
+  if (resolved.demoMode) {
+    return false;
+  }
+  const currentProvider = (
+    state.brainInfo?.provider ??
+    sessionFallbackProvider ??
+    resolved.provider
+  )
+    .trim()
+    .toLowerCase();
+  attemptedProviders.add(currentProvider);
+
+  const target = getFallbackModel(currentProvider, {
+    autoFallback: pub.autoFallback,
+    secretsPresent: {
+      gemini: pub.configuredKeys.gemini,
+      openrouter: pub.configuredKeys.openrouter
+    },
+    attemptedProviders
+  });
+  if (!target) {
+    return false;
+  }
+
+  attemptedProviders.add(target);
+  fallbackInFlight = true;
+  sessionFallbackProvider = target;
+  pendingReplayAfterFallback = {
+    text: lastSubmittedText,
+    replay: lastSubmittedReplay
+  };
+  state.lastError = null;
+  state.fallbackNotice = `High demand on ${currentProvider} (${status}). Switching to ${target} and retrying…`;
+  appendLog(
+    `[fallback] HTTP ${status} on ${currentProvider}; switching session to ${target} and retrying once.`
+  );
+  pushSnapshot();
+  void startAndConnect({ providerOverride: target, preserveFallbackState: true });
+  return true;
 }
 
 function clearRendererAudio(): void {
@@ -961,10 +1046,17 @@ function applyPillMode(pill: boolean): void {
   pushSnapshot();
 }
 
-async function startAndConnect(): Promise<{ ok: boolean; error?: string }> {
+async function startAndConnect(options?: {
+  providerOverride?: string;
+  preserveFallbackState?: boolean;
+}): Promise<{ ok: boolean; error?: string }> {
   const gen = ++startGeneration;
   clearReconnectTimer();
   reconnectAttempt = 0;
+
+  if (!options?.preserveFallbackState) {
+    resetFallbackState();
+  }
 
   const prev = activeStartPromise;
   const run = (async (): Promise<{ ok: boolean; error?: string }> => {
@@ -1008,6 +1100,7 @@ async function startAndConnect(): Promise<{ ok: boolean; error?: string }> {
           binOverride: undefined,
           extraEnv: {}
         };
+    const activeProvider = options?.providerOverride ?? sessionFallbackProvider ?? resolvedCfg.provider;
     capture.configure({
       scope: resolvedCfg.captureScope,
       quality: resolvedCfg.captureQuality
@@ -1023,7 +1116,7 @@ async function startAndConnect(): Promise<{ ok: boolean; error?: string }> {
       'starting-brain',
       resolvedCfg.demoMode
         ? 'Starting Freefall brain (fake:demo mode)...'
-        : `Starting Freefall brain (${resolvedCfg.provider})...`
+        : `Starting Freefall brain (${activeProvider})...`
     );
     pushSnapshot();
 
@@ -1032,7 +1125,7 @@ async function startAndConnect(): Promise<{ ok: boolean; error?: string }> {
         host: HOST,
         port: DEFAULT_PORT,
         demoMode: resolvedCfg.demoMode,
-        provider: resolvedCfg.provider,
+        provider: activeProvider,
         decider: resolvedCfg.decider,
         stt: resolvedCfg.stt,
         sttLanguage: resolvedCfg.sttLanguage,
@@ -1089,6 +1182,8 @@ async function startAndConnect(): Promise<{ ok: boolean; error?: string }> {
       wsClient.close();
       const rawMessage = err instanceof Error ? err.message : String(err);
       const sanitized = sanitizeText(rawMessage);
+      fallbackInFlight = false;
+      pendingReplayAfterFallback = null;
       appendLog(`[startup:error] ${sanitized}`);
       setConnection('error', sanitized);
       setLastError('startup', sanitized);
@@ -1590,6 +1685,21 @@ function registerIpc(): void {
         state.lastError = null;
         state.pausedByUser = false;
         state.pauseReason = null;
+        state.fallbackNotice = null;
+        attemptedProviders.clear();
+        const currentProv = (
+          state.brainInfo?.provider ??
+          sessionFallbackProvider ??
+          settingsStore?.getResolvedBrainConfig().provider ??
+          ''
+        )
+          .trim()
+          .toLowerCase();
+        if (currentProv) attemptedProviders.add(currentProv);
+        lastSubmittedText = outgoingText;
+        lastSubmittedReplay = replay;
+        fallbackInFlight = false;
+        pendingReplayAfterFallback = null;
         capture.start();
         const sent = wsClient.sendText(outgoingText, replay ? { replay: true } : undefined);
         pushSnapshot();

@@ -59,6 +59,7 @@ export interface PublicSettings {
   actionSpeed: ActionSpeed;
   showOverlay: boolean;
   customInstructions: string;
+  autoFallback: boolean;
   freefallBin: string;
   ollamaBaseUrl: string;
   autoApproveSafeKeys: boolean;
@@ -77,6 +78,7 @@ export interface SaveSettingsInput {
   actionSpeed?: ActionSpeed;
   showOverlay?: boolean;
   customInstructions?: string;
+  autoFallback?: boolean;
   freefallBin: string;
   ollamaBaseUrl: string;
   autoApproveSafeKeys?: boolean;
@@ -216,6 +218,7 @@ export interface AppSnapshot {
   lastError: AppErrorBanner | null;
   pausedByUser: boolean;
   pauseReason: string | null;
+  fallbackNotice: string | null;
   focusContext: FocusContext | null;
   pttNotice: string | null;
   diagnostics: DiagnosticsInfo;

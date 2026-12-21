@@ -24,6 +24,7 @@ interface StoredConfig {
   actionSpeed: ActionSpeed;
   showOverlay: boolean;
   customInstructions: string;
+  autoFallback: boolean;
   freefallBin: string;
   ollamaBaseUrl: string;
   autoApproveSafeKeys: boolean;
@@ -44,6 +45,7 @@ const DEFAULT_CONFIG: StoredConfig = {
   actionSpeed: 'balanced',
   showOverlay: true,
   customInstructions: '',
+  autoFallback: true,
   freefallBin: '',
   ollamaBaseUrl: 'http://127.0.0.1:11434/v1',
   autoApproveSafeKeys: false
@@ -288,6 +290,7 @@ export class SettingsStore {
         : DEFAULT_CONFIG.actionSpeed,
       showOverlay: this.config.showOverlay !== false,
       customInstructions: typeof this.config.customInstructions === 'string' ? this.config.customInstructions : '',
+      autoFallback: this.config.autoFallback !== false,
       freefallBin: this.config.freefallBin,
       ollamaBaseUrl: this.config.ollamaBaseUrl,
       autoApproveSafeKeys: this.config.autoApproveSafeKeys === true,
@@ -396,6 +399,10 @@ export class SettingsStore {
       throw new Error('autoApproveSafeKeys must be a boolean.');
     }
 
+    if (input.autoFallback !== undefined && typeof input.autoFallback !== 'boolean') {
+      throw new Error('autoFallback must be a boolean.');
+    }
+
     if (input.showOverlay !== undefined && typeof input.showOverlay !== 'boolean') {
       throw new Error('showOverlay must be a boolean.');
     }
@@ -458,6 +465,8 @@ export class SettingsStore {
       showOverlay:
         input.showOverlay !== undefined ? input.showOverlay : this.config.showOverlay !== false,
       customInstructions: customInstructions.trim(),
+      autoFallback:
+        input.autoFallback !== undefined ? input.autoFallback : this.config.autoFallback !== false,
       freefallBin,
       ollamaBaseUrl,
       autoApproveSafeKeys:
@@ -500,6 +509,7 @@ export class SettingsStore {
     actionSpeed: ActionSpeed;
     showOverlay: boolean;
     customInstructions: string;
+    autoFallback: boolean;
     binOverride?: string;
     extraEnv: Record<string, string>;
   } {
@@ -551,6 +561,7 @@ export class SettingsStore {
       actionSpeed: pub.actionSpeed,
       showOverlay: pub.showOverlay,
       customInstructions: pub.customInstructions,
+      autoFallback: pub.autoFallback,
       binOverride: this.config.freefallBin.trim() || undefined,
       extraEnv
     };

@@ -13,6 +13,7 @@ const { FreefallWsClient } = require('../dist/main/wsClient');
 const { WindowsRunner, ACTION_SPEED_DELAY_MS } = require('../dist/main/windowsRunner');
 const { redactSecrets, LogRingBuffer } = require('../dist/main/logRedactor');
 const { classifyProviderError } = require('../dist/main/errorClassifier');
+const { extractTransientStatus, getFallbackModel } = require('../dist/main/modelFallback');
 const {
   mapFramePointToOverlay,
   parseOverlayActionFromLine
@@ -758,6 +759,104 @@ async function run() {
   assert.match(overlayHtmlContent, /connect-src 'none'/, 'overlay.html must enforce strict CSP connect-src none');
 
   console.log('[smoke] Phase 2 overlay DPI mapping, parser, built assets & CSP checks passed');
+
+  // Phase 4: Automatic 503/429 session-scoped model fallback checks
+  assert.equal(extractTransientStatus('error', 'HTTP 503 Service Unavailable'), 503);
+  assert.equal(extractTransientStatus('brain', 'high demand on model'), 503);
+  assert.equal(extractTransientStatus('error', 'HTTP 429 rate limit exceeded'), 429);
+  assert.equal(extractTransientStatus('error', 'HTTP 401 unauthorized'), null);
+  assert.equal(extractTransientStatus('error', 'HTTP 402 insufficient credits'), null);
+
+  // 3.8-flash -> 3.5-flash-lite
+  assert.equal(
+    getFallbackModel('gemini:gemini-3.8-flash', {
+      autoFallback: true,
+      secretsPresent: { gemini: true, openrouter: false },
+      attemptedProviders: new Set(['gemini:gemini-3.8-flash'])
+    }),
+    'gemini:gemini-3.5-flash-lite'
+  );
+  // 3.5-flash-lite -> openrouter/free only if openrouter key present
+  assert.equal(
+    getFallbackModel('gemini:gemini-3.5-flash-lite', {
+      autoFallback: true,
+      secretsPresent: { gemini: true, openrouter: false },
+      attemptedProviders: new Set(['gemini:gemini-3.5-flash-lite'])
+    }),
+    null
+  );
+  assert.equal(
+    getFallbackModel('gemini:gemini-3.5-flash-lite', {
+      autoFallback: true,
+      secretsPresent: { gemini: true, openrouter: true },
+      attemptedProviders: new Set(['gemini:gemini-3.5-flash-lite'])
+    }),
+    'openrouter:openrouter/free'
+  );
+  // openrouter/free -> 3.5-flash-lite only if gemini key present
+  assert.equal(
+    getFallbackModel('openrouter:openrouter/free', {
+      autoFallback: true,
+      secretsPresent: { gemini: false, openrouter: true },
+      attemptedProviders: new Set(['openrouter:openrouter/free'])
+    }),
+    null
+  );
+  assert.equal(
+    getFallbackModel('openrouter:openrouter/free', {
+      autoFallback: true,
+      secretsPresent: { gemini: true, openrouter: true },
+      attemptedProviders: new Set(['openrouter:openrouter/free'])
+    }),
+    'gemini:gemini-3.5-flash-lite'
+  );
+  // Never fall back from paid model, fake:demo, ollama, when disabled, or past 1 hop
+  assert.equal(
+    getFallbackModel('openrouter:openai/gpt-4o-mini', {
+      autoFallback: true,
+      secretsPresent: { gemini: true, openrouter: true },
+      attemptedProviders: new Set(['openrouter:openai/gpt-4o-mini'])
+    }),
+    null
+  );
+  assert.equal(
+    getFallbackModel('fake:demo', {
+      autoFallback: true,
+      secretsPresent: { gemini: true, openrouter: true },
+      attemptedProviders: new Set(['fake:demo'])
+    }),
+    null
+  );
+  assert.equal(
+    getFallbackModel('ollama:llama3.2-vision', {
+      autoFallback: true,
+      secretsPresent: { gemini: true, openrouter: true },
+      attemptedProviders: new Set(['ollama:llama3.2-vision'])
+    }),
+    null
+  );
+  assert.equal(
+    getFallbackModel('gemini:gemini-3.8-flash', {
+      autoFallback: false,
+      secretsPresent: { gemini: true, openrouter: true },
+      attemptedProviders: new Set(['gemini:gemini-3.8-flash'])
+    }),
+    null
+  );
+  assert.equal(
+    getFallbackModel('gemini:gemini-3.5-flash-lite', {
+      autoFallback: true,
+      secretsPresent: { gemini: true, openrouter: true },
+      attemptedProviders: new Set(['gemini:gemini-3.8-flash', 'gemini:gemini-3.5-flash-lite'])
+    }),
+    null
+  );
+
+  const err503 = classifyProviderError('error', 'HTTP 503 Service Unavailable');
+  assert.equal(err503.action?.kind, 'open-models');
+  assert.match(err503.message, /503|overloaded/i);
+
+  console.log('[smoke] 503/429 session-scoped model fallback checks passed');
 
   const preExistingPids = new Set(process.platform === 'win32' ? getWindowsStrayPids() : []);
 

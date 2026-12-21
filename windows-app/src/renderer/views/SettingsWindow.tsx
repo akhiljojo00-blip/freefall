@@ -124,6 +124,7 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
   const [actionSpeed, setActionSpeed] = useState<ActionSpeed>('balanced');
   const [showOverlay, setShowOverlay] = useState(true);
   const [customInstructions, setCustomInstructions] = useState('');
+  const [autoFallback, setAutoFallback] = useState(true);
   const [freefallBin, setFreefallBin] = useState('');
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState('http://127.0.0.1:11434/v1');
   const [autoApproveSafeKeys, setAutoApproveSafeKeys] = useState(false);
@@ -151,6 +152,7 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
     setActionSpeed(loaded.actionSpeed || 'balanced');
     setShowOverlay(loaded.showOverlay !== false);
     setCustomInstructions(loaded.customInstructions || '');
+    setAutoFallback(loaded.autoFallback !== false);
     setFreefallBin(loaded.freefallBin);
     setOllamaBaseUrl(loaded.ollamaBaseUrl);
     setAutoApproveSafeKeys(loaded.autoApproveSafeKeys === true);
@@ -218,6 +220,7 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
         actionSpeed,
         showOverlay,
         customInstructions,
+        autoFallback,
         freefallBin,
         ollamaBaseUrl,
         autoApproveSafeKeys,
@@ -591,6 +594,24 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
                         )}
                       </>
                     )}
+                    <div className="settings-row">
+                      <div>
+                        <div className="field-label">Auto-fallback on 503 / 429</div>
+                        <div className="field-help">
+                          Automatically retry once on a free-tier fallback model for this session when overloaded or rate-limited (never switches to paid models or overwrites your default).
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={autoFallback}
+                        aria-label="Auto-fallback on 503 / 429"
+                        className={`canopy-switch${autoFallback ? ' on' : ''}`}
+                        onClick={() => setAutoFallback((prev) => !prev)}
+                      >
+                        <span className="canopy-thumb" />
+                      </button>
+                    </div>
                     {providerPreset === 'ollama' && (
                       <label className="field">
                         <span className="field-label">Ollama base URL</span>

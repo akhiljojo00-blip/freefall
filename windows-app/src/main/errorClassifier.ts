@@ -26,6 +26,19 @@ export function classifyProviderError(code: string, sanitizedMessage: string): C
     };
   }
 
+  if (
+    /\b503\b/.test(lower) ||
+    lower.includes('service unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded')
+  ) {
+    return {
+      message:
+        'Model temporarily overloaded (HTTP 503). Try again in a moment, or switch models in Models & Keys.',
+      action: { label: 'Open Models & Keys', kind: 'open-models' }
+    };
+  }
+
   if (/\b429\b/.test(lower) || lower.includes('rate limit') || lower.includes('too many requests')) {
     return {
       message:
