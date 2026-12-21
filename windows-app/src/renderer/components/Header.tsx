@@ -7,6 +7,7 @@ interface HeaderProps {
   dropState: DropVisualState;
   capturing: boolean;
   listening: boolean;
+  transcribing: boolean;
   alwaysOnTop: boolean;
   onCollapse: () => void;
   onTogglePin: () => void;
@@ -17,9 +18,11 @@ interface HeaderProps {
 function statusDisplay(
   connection: ConnectionState,
   label: string,
-  listening: boolean
+  listening: boolean,
+  transcribing: boolean
 ): { text: string; dotClass: string } {
   if (listening) return { text: 'Listening', dotClass: 'listening' };
+  if (transcribing) return { text: 'Transcribing…', dotClass: 'working' };
   switch (connection) {
     case 'connected':
       return {
@@ -43,13 +46,14 @@ export function Header({
   dropState,
   capturing,
   listening,
+  transcribing,
   alwaysOnTop,
   onCollapse,
   onTogglePin,
   onOpenSettings,
   onMinimize
 }: HeaderProps) {
-  const status = statusDisplay(connection, label, listening);
+  const status = statusDisplay(connection, label, listening, transcribing);
 
   return (
     <header className="popover-header drag-region">

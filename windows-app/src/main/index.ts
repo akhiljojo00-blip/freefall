@@ -44,6 +44,7 @@ let settingsWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 let confirmTimer: NodeJS.Timeout | null = null;
+let transcribingTimer: NodeJS.Timeout | null = null;
 let transcriptSeq = 0;
 
 // Remember the user's dragged bottom-right anchor offset if moved.
@@ -76,6 +77,7 @@ const state: AppSnapshot = {
   mode: 'dry-run',
   capturing: false,
   listening: false,
+  transcribing: false,
   pillMode: false,
   alwaysOnTop: true,
   demoMode: process.env.FREEFALL_DEMO !== '0',
@@ -116,19 +118,24 @@ const wsClient = new FreefallWsClient({
   },
   onLabel: (data) => {
     state.label = data.label;
+    if (data.label !== 'Listening' && state.transcribing) {
+      clearTranscribing();
+    }
     if (data.label === 'Listening' || data.label === 'Paused' || data.label === 'Idle') {
-      if (!state.live.on && (!state.currentTask || state.currentTask.state !== 'active')) {
+      if (!state.live.on && !state.transcribing && (!state.currentTask || state.currentTask.state !== 'active')) {
         capture.stop();
       }
     }
     pushSnapshot();
   },
   onSay: (data) => {
+    clearTranscribing();
     state.answer = data.text;
     state.answerAt = Date.now();
     pushSnapshot();
   },
   onTaskUpdated: (data) => {
+    clearTranscribing();
     const notes = Array.isArray(data.notes)
       ? data.notes.map(String)
       : typeof data.notes === 'string' && data.notes.trim()
@@ -247,6 +254,7 @@ const wsClient = new FreefallWsClient({
     }
   },
   onError: (data) => {
+    clearTranscribing();
     state.lastError = {
       code: data.code,
       message: data.message,
@@ -260,7 +268,7 @@ const wsClient = new FreefallWsClient({
     }
     const primary = screen.getPrimaryDisplay();
     const binOverride = settingsStore?.getPublicSettings().freefallBin || undefined;
-    return windowsRunner.execute(
+    const res = await windowsRunner.execute(
       cmd.line,
       {
         width: lastFrameSize.width,
@@ -272,8 +280,14 @@ const wsClient = new FreefallWsClient({
       },
       binOverride
     );
+    if (!res.ok && res.error) {
+      state.lastError = { code: 'drive', message: res.error, at: Date.now() };
+      pushSnapshot();
+    }
+    return res;
   },
   onClose: (code, reason) => {
+    clearTranscribing();
     capture.stop();
     clearRendererAudio();
     clearPendingConfirm(true);
@@ -306,6 +320,35 @@ const capture = new ScreenCaptureService({
     pushSnapshot();
   }
 });
+
+function clearTranscribing(): void {
+  if (transcribingTimer) {
+    clearTimeout(transcribingTimer);
+    transcribingTimer = null;
+  }
+  state.transcribing = false;
+}
+
+function surfaceBrainLog(line: string): void {
+  state.logsTail = [...state.logsTail, line].slice(-50);
+  const lower = line.toLowerCase();
+  const isFailure =
+    line.startsWith('[stderr]') &&
+    (lower.includes('error') ||
+      lower.includes('failed') ||
+      lower.includes('push to talk:') ||
+      lower.includes('http 4') ||
+      lower.includes('http 5') ||
+      lower.includes('missingkey'));
+  if (isFailure) {
+    const cleaned = line.replace(/^\[stderr\]\s*/, '').slice(0, 240);
+    // Avoid overwriting a richer protocol error that just arrived.
+    if (!state.lastError || Date.now() - state.lastError.at > 500) {
+      state.lastError = { code: 'brain', message: cleaned, at: Date.now() };
+      pushSnapshot();
+    }
+  }
+}
 
 function clearRendererAudio(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -446,7 +489,7 @@ async function startAndConnect(): Promise<void> {
       binOverride: resolvedCfg.binOverride,
       extraEnv: resolvedCfg.extraEnv,
       onLog: (line) => {
-        state.logsTail = [...state.logsTail, line].slice(-50);
+        surfaceBrainLog(line);
       },
       onExit: (code) => {
         if (isQuitting) return;
@@ -482,6 +525,7 @@ async function startAndConnect(): Promise<void> {
 
 function stopActiveTask(): void {
   windowsRunner.abort();
+  clearTranscribing();
   capture.stop();
   clearRendererAudio();
   clearPendingConfirm(true);
@@ -842,7 +886,26 @@ function registerIpc(): void {
 
   ipcMain.handle('freefall:end-audio', () => {
     state.listening = false;
+    state.lastError = null;
     if (wsClient.isOpen()) {
+      clearTranscribing();
+      state.transcribing = true;
+      // Pre-warm screen capture so a fresh frame is ready when local STT finishes.
+      capture.start();
+      transcribingTimer = setTimeout(() => {
+        if (state.transcribing) {
+          clearTranscribing();
+          if (!state.currentTask && !state.live.on) {
+            capture.stop();
+          }
+          state.lastError = {
+            code: 'audio_timeout',
+            message: 'Speech transcription timed out. Try typing or switching to a faster STT model.',
+            at: Date.now()
+          };
+          pushSnapshot();
+        }
+      }, 45_000);
       wsClient.sendAudioEnd();
     }
     pushSnapshot();

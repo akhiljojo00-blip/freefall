@@ -111,6 +111,7 @@ export interface AppSnapshot {
   mode: SessionMode;
   capturing: boolean;
   listening: boolean;
+  transcribing: boolean;
   pillMode: boolean;
   alwaysOnTop: boolean;
   demoMode: boolean;

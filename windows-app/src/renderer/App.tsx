@@ -17,6 +17,7 @@ function computeDropState(snap: AppSnapshot): DropVisualState {
   if (snap.pendingConfirm) return 'waiting';
   if (snap.connection === 'error') return 'error';
   if (snap.listening) return 'listening';
+  if (snap.transcribing) return 'thinking';
   if (snap.capturing) return 'capturing';
   if (snap.label === 'Thinking') return 'thinking';
   if (snap.label === 'Working' || snap.currentTask) return 'working';
@@ -26,6 +27,7 @@ function computeDropState(snap: AppSnapshot): DropVisualState {
 function pillStatusText(snap: AppSnapshot): string {
   if (snap.pendingConfirm) return 'Confirm';
   if (snap.listening) return 'Listening';
+  if (snap.transcribing) return 'Transcribing…';
   if (snap.capturing) return 'Capturing';
   if (snap.currentTask) return 'Working';
   if (snap.connection === 'connected') {
@@ -172,6 +174,7 @@ function CompanionApp() {
         dropState={dropState}
         capturing={snap.capturing}
         listening={snap.listening}
+        transcribing={snap.transcribing}
         alwaysOnTop={snap.alwaysOnTop}
         onCollapse={() => void window.freefall.setPillMode(true)}
         onTogglePin={() => void window.freefall.toggleAlwaysOnTop()}
