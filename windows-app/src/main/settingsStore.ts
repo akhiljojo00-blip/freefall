@@ -15,6 +15,7 @@ interface StoredConfig {
   stt: string;
   freefallBin: string;
   ollamaBaseUrl: string;
+  autoApproveSafeKeys: boolean;
 }
 
 interface StoredSecrets {
@@ -26,7 +27,8 @@ const DEFAULT_CONFIG: StoredConfig = {
   providerModel: '',
   stt: 'whisper:small',
   freefallBin: '',
-  ollamaBaseUrl: 'http://127.0.0.1:11434/v1'
+  ollamaBaseUrl: 'http://127.0.0.1:11434/v1',
+  autoApproveSafeKeys: false
 };
 
 const KEY_ENV_MAP: Record<ApiKeyName, string> = {
@@ -246,6 +248,7 @@ export class SettingsStore {
       stt: this.config.stt,
       freefallBin: this.config.freefallBin,
       ollamaBaseUrl: this.config.ollamaBaseUrl,
+      autoApproveSafeKeys: this.config.autoApproveSafeKeys === true,
       encryptionAvailable: this.canEncrypt(),
       configuredKeys: {
         gemini: this.isKeyConfigured('gemini'),
@@ -344,12 +347,23 @@ export class SettingsStore {
       );
     }
 
+    if (
+      input.autoApproveSafeKeys !== undefined &&
+      typeof input.autoApproveSafeKeys !== 'boolean'
+    ) {
+      throw new Error('autoApproveSafeKeys must be a boolean.');
+    }
+
     const nextConfig: StoredConfig = {
       providerPreset: input.providerPreset,
       providerModel,
       stt,
       freefallBin,
-      ollamaBaseUrl
+      ollamaBaseUrl,
+      autoApproveSafeKeys:
+        input.autoApproveSafeKeys !== undefined
+          ? input.autoApproveSafeKeys
+          : this.config.autoApproveSafeKeys === true
     };
     this.config = nextConfig;
     this.writeJson(this.configPath, this.config);

@@ -19,6 +19,7 @@ import {
   ApiKeyName,
   AppSnapshot,
   CommandStep,
+  ConfirmScope,
   DiagnosticsInfo,
   LocalSpeechModelId,
   PublicSettings,
@@ -60,6 +61,8 @@ let tray: Tray | null = null;
 let isQuitting = false;
 let confirmTimer: NodeJS.Timeout | null = null;
 let transcribingTimer: NodeJS.Timeout | null = null;
+let allowConfirmForTaskId: string | number | null = null;
+const DEFAULT_CONFIRM_COUNTDOWN_S = 20;
 let reconnectTimer: NodeJS.Timeout | null = null;
 let reconnectAttempt = 0;
 let startGeneration = 0;
@@ -325,11 +328,18 @@ const wsClient = new FreefallWsClient({
     };
 
     if (data.state === 'active' || data.state === 'queued') {
+      if (state.currentTask && state.currentTask.taskId !== data.task_id) {
+        clearTaskConfirmApproval();
+      }
       state.currentTask = updated;
       capture.start();
     } else {
       if (state.currentTask && state.currentTask.taskId === data.task_id) {
         state.currentTask = null;
+        clearTaskConfirmApproval();
+      }
+      if (allowConfirmForTaskId === data.task_id) {
+        clearTaskConfirmApproval();
       }
       state.recentTasks = [
         updated,
@@ -385,15 +395,39 @@ const wsClient = new FreefallWsClient({
     }
   },
   onConfirmRequest: (data) => {
+    const highRisk = isHighRiskConfirm(data.summary);
+    const activeTaskId = state.currentTask?.taskId ?? null;
+    const autoBySetting =
+      state.mode === 'drive' &&
+      !state.demoMode &&
+      Boolean(settingsStore?.getPublicSettings().autoApproveSafeKeys) &&
+      isSafeNonDestructiveKeyConfirm(data.summary);
+    const autoByTask =
+      !highRisk &&
+      activeTaskId !== null &&
+      allowConfirmForTaskId !== null &&
+      allowConfirmForTaskId === activeTaskId;
+
+    if (autoBySetting || autoByTask) {
+      appendLog(
+        `[confirm] auto-approved (${autoBySetting ? 'safe-key-setting' : 'task-scoped'}): ${data.summary}`
+      );
+      wsClient.sendConfirmReply(data.confirm_id, true);
+      return;
+    }
+
     clearConfirmTimer();
     const countdownS =
-      Number.isFinite(data.countdown_s) && data.countdown_s > 0 ? data.countdown_s : 60;
+      Number.isFinite(data.countdown_s) && data.countdown_s > 0
+        ? data.countdown_s
+        : DEFAULT_CONFIRM_COUNTDOWN_S;
     state.pendingConfirm = {
       confirmId: data.confirm_id,
       cmdId: data.cmd_id ?? null,
       summary: data.summary,
       countdownS,
-      receivedAt: Date.now()
+      receivedAt: Date.now(),
+      allowForTask: !highRisk && activeTaskId !== null
     };
     // Expand from pill mode so the user clearly sees the consent prompt.
     if (state.pillMode) {
@@ -754,6 +788,25 @@ function clearRendererAudio(): void {
   }
 }
 
+const HIGH_RISK_CONFIRM_PATTERN =
+  /\b(alt\+f4|ctrl\+w|ctrl\+q|cmd\+q|close|quit|exit|delete|remove|erase|format|rm|del|shutdown|restart|reboot|powershell|cmd\.exe|terminal|bash|shell|sudo|send|submit|pay|buy|purchase|transfer|password|secret|token|api\s*key)\b/i;
+
+const SAFE_NAV_KEY_PATTERN =
+  /^press\s+(return|enter|tab|space|left|right|up|down|home|end|pageup|pagedown)\b/i;
+
+function isHighRiskConfirm(summary: string): boolean {
+  return HIGH_RISK_CONFIRM_PATTERN.test(summary);
+}
+
+function isSafeNonDestructiveKeyConfirm(summary: string): boolean {
+  if (isHighRiskConfirm(summary)) return false;
+  return SAFE_NAV_KEY_PATTERN.test(summary.trim());
+}
+
+function clearTaskConfirmApproval(): void {
+  allowConfirmForTaskId = null;
+}
+
 function clearConfirmTimer(): void {
   if (confirmTimer) {
     clearTimeout(confirmTimer);
@@ -770,12 +823,17 @@ function clearPendingConfirm(sendDeny: boolean): void {
   }
 }
 
-function resolveConfirm(confirmId: string, approved: boolean): void {
-  if (!state.pendingConfirm || state.pendingConfirm.confirmId !== confirmId) {
+function resolveConfirm(confirmId: string, approved: boolean, scope: ConfirmScope = 'once'): void {
+  const pending = state.pendingConfirm;
+  if (!pending || pending.confirmId !== confirmId) {
     return;
   }
   clearConfirmTimer();
   state.pendingConfirm = null;
+  if (approved && scope === 'task' && !isHighRiskConfirm(pending.summary) && state.currentTask) {
+    allowConfirmForTaskId = state.currentTask.taskId;
+    appendLog(`[confirm] task-scoped approval enabled for task ${String(state.currentTask.taskId)}`);
+  }
   wsClient.sendConfirmReply(confirmId, approved);
   pushSnapshot();
 }
@@ -995,6 +1053,7 @@ function stopActiveTask(): void {
   reconnectAttempt = 0;
   windowsRunner.abort();
   clearTranscribing();
+  clearTaskConfirmApproval();
   capture.stop();
   clearRendererAudio();
   clearPendingConfirm(true);
@@ -1475,10 +1534,14 @@ function registerIpc(): void {
     await startAndConnect();
   });
 
-  ipcMain.handle('freefall:reply-confirm', (_event, confirmId: unknown, approved: unknown) => {
-    if (typeof confirmId !== 'string' || typeof approved !== 'boolean') return;
-    resolveConfirm(confirmId, approved);
-  });
+  ipcMain.handle(
+    'freefall:reply-confirm',
+    (_event, confirmId: unknown, approved: unknown, scope: unknown) => {
+      if (typeof confirmId !== 'string' || typeof approved !== 'boolean') return;
+      const validScope: ConfirmScope = scope === 'task' ? 'task' : 'once';
+      resolveConfirm(confirmId, approved, validScope);
+    }
+  );
 
   ipcMain.handle('freefall:dismiss-answer', () => {
     state.answer = null;

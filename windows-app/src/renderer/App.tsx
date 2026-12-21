@@ -559,7 +559,7 @@ function CompanionApp() {
       {snap.pendingConfirm && (
         <ConsentModal
           confirm={snap.pendingConfirm}
-          onReply={(id, approved) => void window.freefall.replyConfirm(id, approved)}
+          onReply={(id, approved, scope) => void window.freefall.replyConfirm(id, approved, scope)}
         />
       )}
     </div>

@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   ApiKeyName,
   AppSnapshot,
+  ConfirmScope,
   FreefallAPI,
   LocalSpeechModelId,
   PublicSettings,
@@ -25,8 +26,8 @@ const api: FreefallAPI = {
     ipcRenderer.invoke('freefall:send-text', text, options),
   stopTask: () => ipcRenderer.invoke('freefall:stop-task'),
   setMode: (mode: SessionMode) => ipcRenderer.invoke('freefall:set-mode', mode),
-  replyConfirm: (confirmId: string, approved: boolean) =>
-    ipcRenderer.invoke('freefall:reply-confirm', confirmId, approved),
+  replyConfirm: (confirmId: string, approved: boolean, scope?: ConfirmScope) =>
+    ipcRenderer.invoke('freefall:reply-confirm', confirmId, approved, scope),
   dismissAnswer: () => ipcRenderer.invoke('freefall:dismiss-answer'),
   dismissError: () => ipcRenderer.invoke('freefall:dismiss-error'),
   copyText: (text: string) => ipcRenderer.invoke('freefall:copy-text', text),

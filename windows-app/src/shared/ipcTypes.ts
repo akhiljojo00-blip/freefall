@@ -32,6 +32,7 @@ export interface PublicSettings {
   stt: string;
   freefallBin: string;
   ollamaBaseUrl: string;
+  autoApproveSafeKeys: boolean;
   encryptionAvailable: boolean;
   configuredKeys: Record<ApiKeyName, boolean>;
 }
@@ -42,6 +43,7 @@ export interface SaveSettingsInput {
   stt: string;
   freefallBin: string;
   ollamaBaseUrl: string;
+  autoApproveSafeKeys?: boolean;
   apiKeys?: Partial<Record<ApiKeyName, string>>;
 }
 
@@ -104,12 +106,15 @@ export interface ActiveTask {
   startedAt: number;
 }
 
+export type ConfirmScope = 'once' | 'task';
+
 export interface PendingConfirm {
   confirmId: string;
   cmdId: string | null;
   summary: string;
   countdownS: number;
   receivedAt: number;
+  allowForTask?: boolean;
 }
 
 export interface AppErrorBanner {
@@ -179,7 +184,7 @@ export interface FreefallAPI {
   sendText(text: string, options?: { replay?: boolean }): Promise<boolean>;
   stopTask(): Promise<void>;
   setMode(mode: SessionMode): Promise<void>;
-  replyConfirm(confirmId: string, approved: boolean): Promise<void>;
+  replyConfirm(confirmId: string, approved: boolean, scope?: ConfirmScope): Promise<void>;
   dismissAnswer(): Promise<void>;
   dismissError(): Promise<void>;
   copyText(text: string): Promise<void>;

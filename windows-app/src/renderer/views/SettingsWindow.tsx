@@ -115,6 +115,7 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
   const [stt, setStt] = useState('whisper:small');
   const [freefallBin, setFreefallBin] = useState('');
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState('http://127.0.0.1:11434/v1');
+  const [autoApproveSafeKeys, setAutoApproveSafeKeys] = useState(false);
   const [geminiKey, setGeminiKey] = useState('');
   const [openrouterKey, setOpenrouterKey] = useState('');
   const [openaiKey, setOpenaiKey] = useState('');
@@ -134,6 +135,7 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
     setStt(loaded.stt);
     setFreefallBin(loaded.freefallBin);
     setOllamaBaseUrl(loaded.ollamaBaseUrl);
+    setAutoApproveSafeKeys(loaded.autoApproveSafeKeys === true);
   }, []);
 
   const refreshSpeechStatus = useCallback(async () => {
@@ -193,6 +195,7 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
         stt,
         freefallBin,
         ollamaBaseUrl,
+        autoApproveSafeKeys,
         apiKeys: {
           ...(geminiKey.trim() ? { gemini: geminiKey.trim() } : {}),
           ...(openrouterKey.trim() ? { openrouter: openrouterKey.trim() } : {}),
@@ -637,6 +640,24 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
                       <div className="field-help">Auto-deny on countdown expiry, Escape, or window close.</div>
                     </div>
                     <span className="badge done">Fail-closed</span>
+                  </div>
+                  <div className="settings-row">
+                    <div>
+                      <div className="field-label">Auto-approve non-destructive keys in Drive mode</div>
+                      <div className="field-help">
+                        Automatically allow safe navigation/typing keys (return, tab, space, arrows) when focused element is unknown. High-risk actions (Alt+F4, close, delete, terminal commands, sends, passwords) always ask first.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autoApproveSafeKeys}
+                      aria-label="Auto-approve non-destructive keys in Drive mode"
+                      className={`canopy-switch${autoApproveSafeKeys ? ' on' : ''}`}
+                      onClick={() => setAutoApproveSafeKeys((prev) => !prev)}
+                    >
+                      <span className="canopy-thumb" />
+                    </button>
                   </div>
                   <div className="settings-row">
                     <div>

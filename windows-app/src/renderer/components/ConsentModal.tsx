@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { PendingConfirm } from '../../shared/ipcTypes';
+import type { ConfirmScope, PendingConfirm } from '../../shared/ipcTypes';
 
 interface ConsentModalProps {
   confirm: PendingConfirm;
-  onReply: (confirmId: string, approved: boolean) => void;
+  onReply: (confirmId: string, approved: boolean, scope?: ConfirmScope) => void;
 }
 
 export function ConsentModal({ confirm, onReply }: ConsentModalProps) {
@@ -14,11 +14,11 @@ export function ConsentModal({ confirm, onReply }: ConsentModalProps) {
   const repliedIdRef = useRef<string | null>(null);
 
   const sendReply = useCallback(
-    (approved: boolean) => {
+    (approved: boolean, scope: ConfirmScope = 'once') => {
       if (repliedIdRef.current === confirm.confirmId) return;
       repliedIdRef.current = confirm.confirmId;
       setSubmitted(true);
-      onReply(confirm.confirmId, approved);
+      onReply(confirm.confirmId, approved, scope);
     },
     [confirm.confirmId, onReply]
   );
@@ -34,17 +34,17 @@ export function ConsentModal({ confirm, onReply }: ConsentModalProps) {
       const left = Math.max(0, Math.ceil(confirm.countdownS - elapsedMs / 1000));
       setRemaining(left);
       if (elapsedMs >= confirm.countdownS * 1000) {
-        sendReply(false);
+        sendReply(false, 'once');
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        sendReply(false);
+        sendReply(false, 'once');
       }
     };
     const onPageHide = () => {
-      sendReply(false);
+      sendReply(false, 'once');
     };
     update();
     const timer = setInterval(update, 250);
@@ -59,7 +59,8 @@ export function ConsentModal({ confirm, onReply }: ConsentModalProps) {
     };
   }, [confirm.confirmId, confirm.countdownS, confirm.receivedAt, sendReply]);
 
-  const pct = confirm.countdownS > 0 ? Math.max(0, Math.min(100, (remaining / confirm.countdownS) * 100)) : 0;
+  const pct =
+    confirm.countdownS > 0 ? Math.max(0, Math.min(100, (remaining / confirm.countdownS) * 100)) : 0;
 
   return (
     <div
@@ -67,7 +68,7 @@ export function ConsentModal({ confirm, onReply }: ConsentModalProps) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="consent-title"
-      onClick={() => sendReply(false)}
+      onClick={() => sendReply(false, 'once')}
     >
       <div className="modal-card no-drag" onClick={(e) => e.stopPropagation()}>
         <div className="section-head">
@@ -83,22 +84,33 @@ export function ConsentModal({ confirm, onReply }: ConsentModalProps) {
           <div className="countdown-fill" style={{ width: `${pct}%` }} />
         </div>
         <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>
-          Automatically denies if the timer expires, on Escape, or when dismissed.
+          Auto-denies in {remaining}s, on Escape, or when dismissed.
         </span>
-        <div className="card-actions" style={{ justifyContent: 'flex-end' }}>
+        <div className="card-actions" style={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}>
           <button
             type="button"
             className="btn-secondary"
             disabled={submitted}
-            onClick={() => sendReply(false)}
+            onClick={() => sendReply(false, 'once')}
           >
             Deny
           </button>
+          {confirm.allowForTask !== false && (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={submitted}
+              onClick={() => sendReply(true, 'task')}
+              title="Approve similar non-destructive actions until this task finishes or Ctrl+Alt+X is pressed"
+            >
+              Allow for this task
+            </button>
+          )}
           <button
             type="button"
             className="btn-primary"
             disabled={submitted}
-            onClick={() => sendReply(true)}
+            onClick={() => sendReply(true, 'once')}
           >
             Approve
           </button>
