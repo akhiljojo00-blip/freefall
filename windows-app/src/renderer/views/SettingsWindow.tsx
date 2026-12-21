@@ -5,6 +5,8 @@ import type {
   LocalSpeechModelId,
   ProviderPreset,
   PublicSettings,
+  SelfTestCheck,
+  SelfTestResult,
   SpeechModelProgressEvent,
   SpeechModelsStatus
 } from '../../shared/ipcTypes';
@@ -32,6 +34,11 @@ const PANES: Array<{ id: PaneId; label: string; bg: string; glyph: string }> = [
   { id: 'about', label: 'About', bg: '#38C98B', glyph: 'i' }
 ];
 
+function parsePaneParam(raw: string | null | undefined): PaneId | null {
+  if (!raw) return null;
+  return PANES.some((item) => item.id === raw) ? (raw as PaneId) : null;
+}
+
 const PRESET_LABELS: Record<ProviderPreset, string> = {
   'fake:demo': 'Demo (fake:demo — offline, free)',
   gemini: 'Google Gemini',
@@ -46,17 +53,66 @@ const MODEL_PLACEHOLDERS: Record<ProviderPreset, string> = {
   ollama: 'ollama:llama3.2-vision'
 };
 
+async function probeRendererMic(): Promise<{ ok: boolean; detail: string; durationMs: number }> {
+  const started = performance.now();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    return {
+      ok: false,
+      detail: 'navigator.mediaDevices.getUserMedia is unavailable.',
+      durationMs: Math.round(performance.now() - started)
+    };
+  }
+
+  let stream: MediaStream | null = null;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const audioInputs = devices.filter((device) => device.kind === 'audioinput');
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const tracks = stream.getAudioTracks();
+    const trackLabel = tracks[0]?.label?.trim();
+    const durationMs = Math.round(performance.now() - started);
+
+    if (tracks.length === 0) {
+      return {
+        ok: false,
+        detail: 'getUserMedia returned zero audio tracks.',
+        durationMs
+      };
+    }
+
+    return {
+      ok: true,
+      detail: `Mic capture verified (${audioInputs.length} input${audioInputs.length === 1 ? '' : 's'}${trackLabel ? `: ${trackLabel}` : ''}).`,
+      durationMs
+    };
+  } catch (err) {
+    const name = err instanceof Error ? err.name : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      detail: name ? `${name}: ${msg}` : msg,
+      durationMs: Math.round(performance.now() - started)
+    };
+  } finally {
+    if (stream) {
+      stream.getTracks().forEach((track) => track.stop());
+    }
+  }
+}
+
 interface SettingsWindowProps {
   onClose: () => void;
 }
 
 export function SettingsWindow({ onClose }: SettingsWindowProps) {
-  const [pane, setPane] = useState<PaneId>('general');
+  const [pane, setPane] = useState<PaneId>(
+    () => parsePaneParam(new URLSearchParams(window.location.search).get('pane')) ?? 'general'
+  );
   const [snap, setSnap] = useState<AppSnapshot | null>(null);
   const [settings, setSettings] = useState<PublicSettings | null>(null);
   const [providerPreset, setProviderPreset] = useState<ProviderPreset>('fake:demo');
   const [providerModel, setProviderModel] = useState('');
-  const [stt, setStt] = useState('parakeet:v3');
+  const [stt, setStt] = useState('whisper:small');
   const [freefallBin, setFreefallBin] = useState('');
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState('http://127.0.0.1:11434/v1');
   const [geminiKey, setGeminiKey] = useState('');
@@ -67,6 +123,18 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
   const [speechStatus, setSpeechStatus] = useState<SpeechModelsStatus | null>(null);
   const [installProgress, setInstallProgress] = useState<SpeechModelProgressEvent | null>(null);
   const [modelBusy, setModelBusy] = useState(false);
+  const [selfTestRunning, setSelfTestRunning] = useState(false);
+  const [selfTestResult, setSelfTestResult] = useState<SelfTestResult | null>(null);
+  const [copiedLogs, setCopiedLogs] = useState(false);
+
+  const applyPublicSettings = useCallback((loaded: PublicSettings) => {
+    setSettings(loaded);
+    setProviderPreset(loaded.providerPreset);
+    setProviderModel(loaded.providerModel);
+    setStt(loaded.stt);
+    setFreefallBin(loaded.freefallBin);
+    setOllamaBaseUrl(loaded.ollamaBaseUrl);
+  }, []);
 
   const refreshSpeechStatus = useCallback(async () => {
     const status = await window.freefall.getSpeechModelsStatus();
@@ -76,6 +144,15 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
   useEffect(() => {
     void window.freefall.getSnapshot().then(setSnap);
     const unsub = window.freefall.onSnapshot(setSnap);
+    const unsubOpenPane = window.freefall.onOpenSettingsPane((nextPane) => {
+      const valid = parsePaneParam(nextPane);
+      if (valid) {
+        setPane(valid);
+      }
+    });
+    const unsubSettingsUpdated = window.freefall.onSettingsUpdated((updated) => {
+      applyPublicSettings(updated);
+    });
     const unsubProg = window.freefall.onSpeechModelProgress((ev) => {
       setInstallProgress(ev);
       if (ev.state === 'ready' || ev.state === 'error' || ev.state === 'cancelled') {
@@ -88,20 +165,22 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
         }
       }
     });
-    void window.freefall.getSettings().then((loaded) => {
-      setSettings(loaded);
-      setProviderPreset(loaded.providerPreset);
-      setProviderModel(loaded.providerModel);
-      setStt(loaded.stt);
-      setFreefallBin(loaded.freefallBin);
-      setOllamaBaseUrl(loaded.ollamaBaseUrl);
-    });
+    void window.freefall.getSettings().then(applyPublicSettings);
     void refreshSpeechStatus();
     return () => {
       unsub();
+      unsubOpenPane();
+      unsubSettingsUpdated();
       unsubProg();
     };
-  }, [refreshSpeechStatus]);
+  }, [applyPublicSettings, refreshSpeechStatus]);
+
+  const handlePresetChange = (nextPreset: ProviderPreset) => {
+    if (nextPreset !== providerPreset) {
+      setProviderModel('');
+    }
+    setProviderPreset(nextPreset);
+  };
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault();
@@ -120,11 +199,18 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
           ...(openaiKey.trim() ? { openai: openaiKey.trim() } : {})
         }
       });
-      setSettings(updated);
+      applyPublicSettings(updated);
       setGeminiKey('');
       setOpenrouterKey('');
       setOpenaiKey('');
-      setNotice({ text: 'Settings saved and brain restarted.' });
+      if (updated.restartError) {
+        setNotice({
+          text: `Settings saved, but brain restart failed: ${updated.restartError}`,
+          isError: true
+        });
+      } else {
+        setNotice({ text: 'Settings saved and brain restarted.' });
+      }
     } catch (err) {
       setNotice({
         text: err instanceof Error ? err.message : String(err),
@@ -137,11 +223,81 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
 
   const handleClearKey = async (name: ApiKeyName) => {
     const updated = await window.freefall.clearApiKey(name);
-    setSettings(updated);
+    applyPublicSettings(updated);
     setNotice({ text: `Cleared stored ${name} key.` });
   };
 
+  const handleRunSelfTest = async () => {
+    if (selfTestRunning) return;
+    setSelfTestRunning(true);
+    try {
+      const [mainResult, rendererMic] = await Promise.all([
+        window.freefall.runSelfTest(),
+        probeRendererMic()
+      ]);
+
+      let foundMic = false;
+      const mergedChecks: SelfTestCheck[] = mainResult.checks.map((check) => {
+        if (check.id !== 'mic_permission') {
+          return check;
+        }
+        foundMic = true;
+        const ok = check.ok && rendererMic.ok;
+        const detail =
+          check.ok && rendererMic.ok
+            ? `${rendererMic.detail} (${check.detail})`
+            : !check.ok && !rendererMic.ok
+              ? `${check.detail} | Renderer: ${rendererMic.detail}`
+              : !check.ok
+                ? `${check.detail} | Renderer: ${rendererMic.detail}`
+                : `${rendererMic.detail} (Main: ${check.detail})`;
+        return {
+          ...check,
+          ok,
+          detail,
+          durationMs: Math.max(check.durationMs, rendererMic.durationMs)
+        };
+      });
+
+      if (!foundMic) {
+        mergedChecks.push({
+          id: 'mic_permission',
+          label: 'Microphone permission',
+          ok: rendererMic.ok,
+          detail: rendererMic.detail,
+          durationMs: rendererMic.durationMs
+        });
+      }
+
+      setSelfTestResult({
+        ok: mergedChecks.every((check) => check.ok),
+        ranAt: Date.now(),
+        checks: mergedChecks
+      });
+    } catch (err) {
+      setNotice({
+        text: `Self-test failed: ${err instanceof Error ? err.message : String(err)}`,
+        isError: true
+      });
+    } finally {
+      setSelfTestRunning(false);
+    }
+  };
+
+  const handleCopyLogs = async () => {
+    const lines = snap?.logsTail ?? [];
+    if (lines.length === 0) return;
+    await window.freefall.copyText(lines.join('\n'));
+    setCopiedLogs(true);
+    setTimeout(() => setCopiedLogs(false), 1500);
+  };
+
   const activeTitle = PANES.find((p) => p.id === pane)?.label ?? 'Settings';
+  const diag = snap?.diagnostics;
+  const activeWsUrl = diag
+    ? `ws://${diag.activeHost}:${diag.activePort}/v1/session`
+    : 'ws://127.0.0.1:8765/v1/session';
+  const logsTail = snap?.logsTail ?? [];
 
   return (
     <form className="settings-shell" onSubmit={(e) => void handleSave(e)}>
@@ -185,7 +341,7 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
 
           {notice && (
             <div className={`banner${notice.isError ? ' error' : ''}`}>
-              <span>{notice.text}</span>
+              <span className="banner-msg">{notice.text}</span>
               <button type="button" className="link-btn" onClick={() => setNotice(null)}>
                 Dismiss
               </button>
@@ -264,7 +420,7 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
                       <select
                         className="field-input"
                         value={providerPreset}
-                        onChange={(e) => setProviderPreset(e.target.value as ProviderPreset)}
+                        onChange={(e) => handlePresetChange(e.target.value as ProviderPreset)}
                       >
                         {(['fake:demo', 'gemini', 'openrouter', 'ollama'] as ProviderPreset[]).map((preset) => (
                           <option key={preset} value={preset}>
@@ -338,9 +494,9 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
                     <label className="field">
                       <span className="field-label">Transcription engine</span>
                       <select className="field-input" value={stt} onChange={(e) => setStt(e.target.value)}>
-                        <option value="whisper:small">whisper:small (local, lightweight)</option>
+                        <option value="whisper:small">whisper:small (local, recommended)</option>
                         <option value="whisper:turbo">whisper:turbo (local, fast)</option>
-                        <option value="parakeet:v3">parakeet:v3 (local, default)</option>
+                        <option value="parakeet:v3">parakeet:v3 (local)</option>
                         <option value="canary:180m-flash">canary:180m-flash (local)</option>
                         <option value="hosted">hosted (cloud STT)</option>
                         <option value="off">off</option>
@@ -519,20 +675,135 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
               )}
 
               {pane === 'about' && (
-                <div className="group-card">
-                  <span className="group-title">Freefall for Windows</span>
-                  <div className="field-help">
-                    Standalone Electron + React desktop companion communicating with the local Python brain over loopback WebSocket (<span className="mono">ws://127.0.0.1:8765/v1/session</span>).
+                <>
+                  <div className="group-card">
+                    <span className="group-title">Freefall for Windows</span>
+                    <div className="field-help">
+                      Standalone Electron + React desktop companion communicating with the local Python brain over loopback WebSocket (<span className="mono">{activeWsUrl}</span>).
+                    </div>
+                    <div className="settings-row">
+                      <span className="field-label">Security boundary</span>
+                      <span className="badge done">Isolated + Sandboxed</span>
+                    </div>
+                    <div className="settings-row">
+                      <span className="field-label">Secret storage</span>
+                      <span className="badge done">OS safeStorage</span>
+                    </div>
                   </div>
-                  <div className="settings-row">
-                    <span className="field-label">Security boundary</span>
-                    <span className="badge done">Isolated + Sandboxed</span>
+
+                  <div className="group-card">
+                    <div className="settings-row">
+                      <span className="group-title">Diagnostics & Self-Test</span>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={selfTestRunning}
+                        onClick={() => void handleRunSelfTest()}
+                      >
+                        {selfTestRunning ? 'Running Self-Test…' : 'Run Self-Test'}
+                      </button>
+                    </div>
+
+                    <div className="diag-grid">
+                      <div className="diag-row">
+                        <span className="diag-key">Brain binary</span>
+                        <span className="diag-val mono" title={diag?.brainBinPath ?? 'Not resolved'}>
+                          {diag?.brainBinPath ?? 'Not resolved'}
+                          {diag?.brainBinSource ? ` (${diag.brainBinSource})` : ''}
+                        </span>
+                      </div>
+                      {diag?.pythonPath && (
+                        <div className="diag-row">
+                          <span className="diag-key">Python runtime</span>
+                          <span className="diag-val mono" title={diag.pythonPath}>
+                            {diag.pythonPath}
+                          </span>
+                        </div>
+                      )}
+                      <div className="diag-row">
+                        <span className="diag-key">WebSocket</span>
+                        <span className="diag-val mono">
+                          {diag ? `${diag.activeHost}:${diag.activePort} · ${diag.wsState}` : '127.0.0.1:8765 · closed'}
+                        </span>
+                      </div>
+                      <div className="diag-row">
+                        <span className="diag-key">Provider / Decider</span>
+                        <span className="diag-val mono">
+                          {diag?.provider ?? 'none'} / {diag?.decider ?? 'local'}
+                        </span>
+                      </div>
+                      <div className="diag-row">
+                        <span className="diag-key">Speech-to-text</span>
+                        <span className="diag-val" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span className="mono">{diag?.stt ?? 'off'}</span>
+                          <span
+                            className={`badge ${
+                              diag?.sttStatus === 'ready' || diag?.sttStatus === 'cloud'
+                                ? 'done'
+                                : diag?.sttStatus === 'missing'
+                                  ? 'err'
+                                  : ''
+                            }`}
+                          >
+                            {diag?.sttStatus ?? 'unknown'}
+                          </span>
+                        </span>
+                      </div>
+                    </div>
+
+                    {selfTestResult && (
+                      <div className="selftest-list">
+                        <div className="settings-row">
+                          <span className="field-label">
+                            Self-test result ({new Date(selfTestResult.ranAt).toLocaleTimeString()})
+                          </span>
+                          <span className={`badge ${selfTestResult.ok ? 'done' : 'err'}`}>
+                            {selfTestResult.ok ? 'All checks passed' : 'Issues detected'}
+                          </span>
+                        </div>
+                        {selfTestResult.checks.map((check) => (
+                          <div key={check.id} className="selftest-row">
+                            <div className="selftest-head">
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <span className={`badge ${check.ok ? 'done' : 'err'}`}>
+                                  {check.ok ? 'PASS' : 'FAIL'}
+                                </span>
+                                <span className="field-label">{check.label}</span>
+                              </div>
+                              <span className="mono field-help">{check.durationMs}ms</span>
+                            </div>
+                            <div className="selftest-detail">{check.detail}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <div className="settings-row">
-                    <span className="field-label">Secret storage</span>
-                    <span className="badge done">OS safeStorage</span>
+
+                  <div className="group-card">
+                    <div className="settings-row">
+                      <span className="group-title">Recent logs (last {logsTail.length} sanitized lines)</span>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={logsTail.length === 0}
+                        onClick={() => void handleCopyLogs()}
+                      >
+                        {copiedLogs ? 'Copied' : 'Copy Logs'}
+                      </button>
+                    </div>
+                    <div className="log-viewer" role="log" aria-label="Sanitized application logs">
+                      {logsTail.length === 0 ? (
+                        <span className="field-help">No log entries recorded yet.</span>
+                      ) : (
+                        logsTail.map((line, idx) => (
+                          <div key={idx} className="log-line">
+                            {line}
+                          </div>
+                        ))
+                      )}
+                    </div>
                   </div>
-                </div>
+                </>
               )}
             </>
           )}

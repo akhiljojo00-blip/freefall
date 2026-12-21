@@ -1,11 +1,11 @@
-import { ChildProcess, spawn } from 'node:child_process';
+import { ChildProcess, execFile, spawn } from 'node:child_process';
 import type {
   LocalSpeechModelId,
   SpeechModelInstallState,
   SpeechModelProgressEvent,
   SpeechModelsStatus
 } from '../shared/ipcTypes';
-import { resolveFreefallExecutable } from './brainManager';
+import { resolveFreefallExecutable, resolvePythonExecutable } from './brainManager';
 
 export const ALLOWED_LOCAL_MODELS: readonly LocalSpeechModelId[] = [
   'parakeet:v3',
@@ -13,6 +13,17 @@ export const ALLOWED_LOCAL_MODELS: readonly LocalSpeechModelId[] = [
   'whisper:small',
   'whisper:turbo'
 ] as const;
+
+const MODEL_URLS_SCRIPT = [
+  'import json, sys',
+  'from freefall.audio import local_speech',
+  'm = local_speech.MODELS.get(sys.argv[1])',
+  'if m:',
+  '    urls = [f"https://huggingface.co/{m.repo}/resolve/{m.revision}/{remote}" for _, (remote, _, _) in m.files.items()]',
+  '    print(json.dumps(urls))',
+  'else:',
+  '    print("[]")'
+].join('\n');
 
 export function isAllowedLocalModel(value: unknown): value is LocalSpeechModelId {
   return (
@@ -28,6 +39,68 @@ function emptyModelsMap(): Record<LocalSpeechModelId, SpeechModelInstallState> {
     'whisper:small': 'unknown',
     'whisper:turbo': 'unknown'
   };
+}
+
+function queryModelUrls(model: LocalSpeechModelId, binOverride?: string): Promise<string[]> {
+  return new Promise((resolve) => {
+    let pythonExe: string;
+    try {
+      pythonExe = resolvePythonExecutable(binOverride);
+    } catch {
+      resolve([]);
+      return;
+    }
+
+    execFile(
+      pythonExe,
+      ['-B', '-c', MODEL_URLS_SCRIPT, model],
+      { windowsHide: true, timeout: 5000 },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolve([]);
+          return;
+        }
+        try {
+          const parsed = JSON.parse(stdout.trim()) as unknown;
+          if (Array.isArray(parsed)) {
+            resolve(
+              parsed.filter(
+                (item): item is string => typeof item === 'string' && item.startsWith('https://')
+              )
+            );
+            return;
+          }
+        } catch {
+          // ignore malformed JSON
+        }
+        resolve([]);
+      }
+    );
+  });
+}
+
+async function probeModelDownloadFailure(
+  model: LocalSpeechModelId,
+  binOverride: string | undefined,
+  rawMessage: string
+): Promise<string> {
+  const urls = await queryModelUrls(model, binOverride);
+  for (const url of urls) {
+    try {
+      const resp = await fetch(url, {
+        method: 'HEAD',
+        redirect: 'follow',
+        signal: AbortSignal.timeout(5000)
+      });
+      if (!resp.ok) {
+        const statusText = resp.statusText ? ` ${resp.statusText}` : '';
+        return `Download failed for ${model} (HTTP ${resp.status}${statusText}). Use whisper:small or whisper:turbo instead.`;
+      }
+    } catch {
+      // ignore individual probe network error and try next URL
+    }
+  }
+  return `${rawMessage} Try whisper:small or whisper:turbo instead.`;
 }
 
 export class SpeechModelManager {
@@ -70,9 +143,10 @@ export class SpeechModelManager {
           needsRuntime = true;
           return;
         }
-        const match = /^(parakeet:v3|canary:180m-flash|whisper:small|whisper:turbo)\s+(ready|missing)$/.exec(
-          trimmed
-        );
+        const match =
+          /^(parakeet:v3|canary:180m-flash|whisper:small|whisper:turbo)\s+(ready|missing)$/.exec(
+            trimmed
+          );
         if (match) {
           models[match[1] as LocalSpeechModelId] = match[2] as SpeechModelInstallState;
         }
@@ -141,6 +215,7 @@ export class SpeechModelManager {
 
     return new Promise((resolve) => {
       let settled = false;
+      let probingError = false;
       let lastProgress = 0;
       let buffer = '';
       let stderrBuf = '';
@@ -177,12 +252,34 @@ export class SpeechModelManager {
           return;
         }
         if (trimmed.startsWith('error ')) {
-          finish({
-            model,
-            state: 'error',
-            progress: lastProgress,
-            message: trimmed.slice('error '.length).trim()
-          });
+          const rawMessage = trimmed.slice('error '.length).trim();
+          if (rawMessage.includes('HTTPStatusError')) {
+            probingError = true;
+            void probeModelDownloadFailure(model, binOverride, rawMessage).then((detailedMessage) => {
+              if (this.cancelled) {
+                finish({
+                  model,
+                  state: 'cancelled',
+                  progress: lastProgress,
+                  message: 'Cancelled'
+                });
+                return;
+              }
+              finish({
+                model,
+                state: 'error',
+                progress: lastProgress,
+                message: detailedMessage
+              });
+            });
+          } else {
+            finish({
+              model,
+              state: 'error',
+              progress: lastProgress,
+              message: rawMessage
+            });
+          }
         }
       };
 
@@ -198,11 +295,12 @@ export class SpeechModelManager {
         stderrBuf += chunk;
       });
       child.on('error', (err) => {
+        if (probingError) return;
         finish({ model, state: 'error', progress: lastProgress, message: err.message });
       });
       child.on('close', (code) => {
         if (buffer.trim()) handleLine(buffer);
-        if (settled) return;
+        if (settled || probingError) return;
         if (this.cancelled) {
           finish({ model, state: 'cancelled', progress: lastProgress, message: 'Cancelled' });
           return;
@@ -273,6 +371,16 @@ export class SpeechModelManager {
         child.kill('SIGTERM');
       } catch {
         // ignore
+      }
+      if (process.platform === 'win32' && child.pid) {
+        execFile(
+          'taskkill',
+          ['/PID', String(child.pid), '/T', '/F'],
+          { windowsHide: true, timeout: 5000 },
+          () => {
+            // ignore
+          }
+        );
       }
     }
   }

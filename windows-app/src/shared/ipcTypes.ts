@@ -45,13 +45,55 @@ export interface SaveSettingsInput {
   apiKeys?: Partial<Record<ApiKeyName, string>>;
 }
 
+export interface SaveSettingsResult extends PublicSettings {
+  restartError: string | null;
+}
+
 export type ConnectionState =
   | 'off'
   | 'starting-brain'
   | 'connecting'
+  | 'reconnecting'
   | 'connected'
   | 'error'
   | 'stopped';
+
+export interface CommandStep {
+  cmdId: string;
+  line: string;
+  status: 'gated' | 'running' | 'ok' | 'error';
+  via?: string;
+  error?: string;
+  at?: number;
+}
+
+export interface DiagnosticsInfo {
+  brainBinPath: string | null;
+  brainBinSource: string | null;
+  pythonPath: string | null;
+  activeHost: string;
+  activePort: number;
+  wsState: 'closed' | 'connecting' | 'open' | 'reconnecting';
+  provider: string | null;
+  decider: string | null;
+  stt: string | null;
+  sttStatus: SpeechModelInstallState | 'cloud' | 'off';
+  platform: string;
+}
+
+export interface SelfTestCheck {
+  id: 'brain_handshake' | 'screen_capture' | 'mic_permission' | 'windows_runner';
+  label: string;
+  ok: boolean;
+  detail: string;
+  durationMs: number;
+}
+
+export interface SelfTestResult {
+  ok: boolean;
+  ranAt: number;
+  checks: SelfTestCheck[];
+}
 
 export interface ActiveTask {
   taskId: number | string;
@@ -112,6 +154,7 @@ export interface AppSnapshot {
   capturing: boolean;
   listening: boolean;
   transcribing: boolean;
+  transcribingStartedAt: number | null;
   pillMode: boolean;
   alwaysOnTop: boolean;
   demoMode: boolean;
@@ -121,17 +164,19 @@ export interface AppSnapshot {
   currentTask: ActiveTask | null;
   recentTasks: ActiveTask[];
   plannedLines: string[];
+  commandSteps: CommandStep[];
   pendingConfirm: PendingConfirm | null;
   live: LiveStatus;
   lastError: AppErrorBanner | null;
   pttNotice: string | null;
+  diagnostics: DiagnosticsInfo;
   logsTail: string[];
 }
 
 export interface FreefallAPI {
   getSnapshot(): Promise<AppSnapshot>;
   onSnapshot(listener: (snapshot: AppSnapshot) => void): () => void;
-  sendText(text: string, options?: { replay?: boolean }): Promise<void>;
+  sendText(text: string, options?: { replay?: boolean }): Promise<boolean>;
   stopTask(): Promise<void>;
   setMode(mode: SessionMode): Promise<void>;
   replyConfirm(confirmId: string, approved: boolean): Promise<void>;
@@ -156,12 +201,17 @@ export interface FreefallAPI {
   setLiveSpeak(speak: boolean): Promise<void>;
   // Settings & navigation
   getSettings(): Promise<PublicSettings>;
-  saveSettings(input: SaveSettingsInput): Promise<PublicSettings>;
+  saveSettings(input: SaveSettingsInput): Promise<SaveSettingsResult>;
   clearApiKey(name: ApiKeyName): Promise<PublicSettings>;
-  openSettingsWindow(): Promise<void>;
+  openSettingsWindow(pane?: string): Promise<void>;
   closeSettingsWindow(): Promise<void>;
   setPillMode(pill: boolean): Promise<void>;
   onOpenSettings(listener: () => void): () => void;
+  onOpenSettingsPane(listener: (pane: string) => void): () => void;
+  onSettingsUpdated(listener: (settings: PublicSettings) => void): () => void;
+  // Diagnostics & self-test
+  runSelfTest(): Promise<SelfTestResult>;
+  reportRendererError(message: string): Promise<void>;
   // Local speech model management
   getSpeechModelsStatus(): Promise<SpeechModelsStatus>;
   installSpeechModel(model: LocalSpeechModelId): Promise<SpeechModelProgressEvent>;

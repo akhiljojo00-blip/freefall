@@ -1,8 +1,9 @@
-import { ChildProcess, spawn } from 'node:child_process';
+import { ChildProcess, execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { redactSecrets } from './logRedactor';
 
 export interface BrainLaunchOptions {
   host: string;
@@ -17,21 +18,42 @@ export interface BrainLaunchOptions {
   onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
 }
 
-export interface ResolvedBrainCommand {
-  command: string;
-  args: string[];
-  label: string;
-}
+export type BrainBinSource =
+  | 'override'
+  | 'env'
+  | 'venv'
+  | 'path'
+  | 'appdata'
+  | 'python-fallback';
 
 export interface ResolvedExecutable {
   command: string;
   baseArgs: string[];
   label: string;
+  source: BrainBinSource;
+}
+
+export interface ResolvedBrainCommand {
+  command: string;
+  args: string[];
+  label: string;
+  source: BrainBinSource;
+}
+
+export interface BrainStartResult {
+  ownerToken: string;
+  commandLabel: string;
+  port: number;
+  binPath: string;
+  binSource: BrainBinSource;
+  pythonPath: string;
 }
 
 const START_TIMEOUT_MS = 60_000;
 const POLL_INTERVAL_MS = 200;
 const MAX_LOG_LINES = 200;
+const APP_KEY_ENV_NAME_RE =
+  /^(GEMINI|OPENROUTER|OPENAI|ANTHROPIC|DEEPSEEK|AI_GATEWAY)_API_KEY$/;
 
 export function isExecutableFile(filePath: string): boolean {
   try {
@@ -41,9 +63,21 @@ export function isExecutableFile(filePath: string): boolean {
   }
 }
 
+function validateOverridePath(raw: string, label: string): void {
+  if (/[\0\r\n]/.test(raw)) {
+    throw new Error(`Invalid ${label} path: contains control characters.`);
+  }
+  if (raw.startsWith('-')) {
+    throw new Error(`Invalid ${label} path: must not start with "-".`);
+  }
+}
+
 function findInPath(exeName: string): string | null {
   const pathEnv = process.env.PATH || '';
-  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const dirs = pathEnv
+    .split(path.delimiter)
+    .map((d) => d.trim().replace(/^"+|"+$/g, ''))
+    .filter(Boolean);
   for (const dir of dirs) {
     const candidate = path.join(dir, exeName);
     if (isExecutableFile(candidate)) {
@@ -53,13 +87,23 @@ function findInPath(exeName: string): string | null {
   return null;
 }
 
-function parsePythonDirVersion(dirName: string): number {
-  const match = /^Python(\d+)$/i.exec(dirName);
-  if (!match) return -1;
-  return Number.parseInt(match[1], 10);
+function parsePythonDirVersion(dirName: string): [number, number] | null {
+  const dotted = /^Python(\d+)\.(\d+)/i.exec(dirName);
+  if (dotted) {
+    return [Number.parseInt(dotted[1], 10), Number.parseInt(dotted[2], 10)];
+  }
+  const compact = /^Python(\d)(\d+)/i.exec(dirName);
+  if (compact) {
+    return [Number.parseInt(compact[1], 10), Number.parseInt(compact[2], 10)];
+  }
+  const single = /^Python(\d+)$/i.exec(dirName);
+  if (single) {
+    return [Number.parseInt(single[1], 10), 0];
+  }
+  return null;
 }
 
-function findRepoVenvFile(relativeWin: string[]): string | null {
+function findRepoVenvFile(relativeParts: string[]): string | null {
   // Check relative to compiled dist/main (windows-app/dist/main -> repo root)
   // and relative to cwd (windows-app -> repo root).
   const candidateRoots = [
@@ -68,7 +112,7 @@ function findRepoVenvFile(relativeWin: string[]): string | null {
     process.cwd()
   ];
   for (const root of candidateRoots) {
-    const candidate = path.join(root, '.venv', ...relativeWin);
+    const candidate = path.join(root, '.venv', ...relativeParts);
     if (isExecutableFile(candidate)) {
       return candidate;
     }
@@ -94,8 +138,14 @@ function findAppDataFreefallExe(): string | null {
       version: parsePythonDirVersion(entry.name),
       exe: path.join(pythonRoot, entry.name, 'Scripts', 'freefall.exe')
     }))
-    .filter((item) => item.version >= 0 && isExecutableFile(item.exe))
-    .sort((a, b) => b.version - a.version);
+    .filter(
+      (item): item is { name: string; version: [number, number]; exe: string } =>
+        item.version !== null && isExecutableFile(item.exe)
+    )
+    .sort((a, b) => {
+      if (b.version[0] !== a.version[0]) return b.version[0] - a.version[0];
+      return b.version[1] - a.version[1];
+    });
 
   return candidates.length > 0 ? candidates[0].exe : null;
 }
@@ -110,74 +160,96 @@ function findAppDataFreefallExe(): string | null {
  *   5. Fallback: python -B -m freefall.cli (no -I so user site-packages stay visible)
  */
 export function resolveFreefallExecutable(binOverride?: string): ResolvedExecutable {
-  const override = (binOverride || process.env.FREEFALL_BIN || '').trim();
+  const fromSettings = (binOverride || '').trim();
+  const fromEnv = (process.env.FREEFALL_BIN || '').trim();
+  const override = fromSettings || fromEnv;
+  const overrideSource: BrainBinSource = fromSettings ? 'override' : 'env';
+
   if (override) {
-    if (/[\0\r\n]/.test(override)) {
-      throw new Error('Invalid FREEFALL_BIN path: contains control characters.');
-    }
+    validateOverridePath(override, 'FREEFALL_BIN');
     if (!isExecutableFile(override)) {
       throw new Error(`Configured FREEFALL_BIN path does not exist or is not a file: ${override}`);
     }
     if (override.toLowerCase().endsWith('.py')) {
-      const py = findRepoVenvFile(['Scripts', 'python.exe']) || findInPath('python.exe') || 'python';
+      const py =
+        (process.platform === 'win32'
+          ? findRepoVenvFile(['Scripts', 'python.exe'])
+          : findRepoVenvFile(['bin', 'python'])) ||
+        findInPath('python.exe') ||
+        findInPath('python') ||
+        'python';
       return {
         command: py,
         baseArgs: ['-B', override],
-        label: `${py} -B ${override}`
+        label: `${py} -B ${override}`,
+        source: overrideSource
       };
     }
     return {
       command: override,
       baseArgs: [],
-      label: override
+      label: override,
+      source: overrideSource
     };
   }
 
   if (process.platform === 'win32') {
     const venvExe = findRepoVenvFile(['Scripts', 'freefall.exe']);
     if (venvExe) {
-      return { command: venvExe, baseArgs: [], label: venvExe };
+      return { command: venvExe, baseArgs: [], label: venvExe, source: 'venv' };
     }
   } else {
     const venvBin = findRepoVenvFile(['bin', 'freefall']);
     if (venvBin) {
-      return { command: venvBin, baseArgs: [], label: venvBin };
+      return { command: venvBin, baseArgs: [], label: venvBin, source: 'venv' };
     }
   }
 
   const onPath = findInPath(process.platform === 'win32' ? 'freefall.exe' : 'freefall');
   if (onPath) {
-    return { command: onPath, baseArgs: [], label: onPath };
+    return { command: onPath, baseArgs: [], label: onPath, source: 'path' };
   }
 
   if (process.platform === 'win32') {
     const appDataExe = findAppDataFreefallExe();
     if (appDataExe) {
-      return { command: appDataExe, baseArgs: [], label: appDataExe };
+      return { command: appDataExe, baseArgs: [], label: appDataExe, source: 'appdata' };
     }
   }
 
   const pythonFallback =
-    findRepoVenvFile(['Scripts', 'python.exe']) ||
+    (process.platform === 'win32'
+      ? findRepoVenvFile(['Scripts', 'python.exe'])
+      : findRepoVenvFile(['bin', 'python'])) ||
     findInPath('python.exe') ||
     findInPath('python') ||
     'python';
   return {
     command: pythonFallback,
     baseArgs: ['-B', '-m', 'freefall.cli'],
-    label: `${pythonFallback} -B -m freefall.cli`
+    label: `${pythonFallback} -B -m freefall.cli`,
+    source: 'python-fallback'
   };
 }
 
 /**
  * Resolve the Python interpreter corresponding to the active Freefall environment
- * (used for the Drive mode Windows input worker).
+ * (used for the Drive mode Windows input worker and speech-model URL probes).
  */
 export function resolvePythonExecutable(binOverride?: string): string {
   const override = (binOverride || process.env.FREEFALL_BIN || '').trim();
-  if (override && isExecutableFile(override)) {
-    const siblingPy = path.join(path.dirname(override), 'python.exe');
-    if (isExecutableFile(siblingPy)) return siblingPy;
+  if (override) {
+    validateOverridePath(override, 'Python/FREEFALL_BIN');
+    if (isExecutableFile(override)) {
+      if (/^python(\d+(\.\d+)*)?(\.exe)?$/i.test(path.basename(override))) {
+        return override;
+      }
+      const dir = path.dirname(override);
+      const siblingWin = path.join(dir, 'python.exe');
+      if (isExecutableFile(siblingWin)) return siblingWin;
+      const siblingPosix = path.join(dir, 'python');
+      if (isExecutableFile(siblingPosix)) return siblingPosix;
+    }
   }
   const venvPy =
     process.platform === 'win32'
@@ -196,6 +268,13 @@ export function resolveBrainCommand(options: {
   stt?: string;
   binOverride?: string;
 }): ResolvedBrainCommand {
+  if (/[\0\r\n]/.test(options.host) || options.host.startsWith('-')) {
+    throw new Error('Invalid host argument.');
+  }
+  if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535) {
+    throw new Error('Invalid port argument.');
+  }
+
   const serveArgs = [
     'serve',
     '--host',
@@ -232,7 +311,8 @@ export function resolveBrainCommand(options: {
   return {
     command: exe.command,
     args: [...exe.baseArgs, ...serveArgs],
-    label: exe.label
+    label: exe.label,
+    source: exe.source
   };
 }
 
@@ -257,6 +337,61 @@ function checkTcpListening(host: string, port: number): Promise<boolean> {
   });
 }
 
+function tryBindPort(host: string, port: number): Promise<number | null> {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.unref();
+    server.once('error', () => {
+      try {
+        server.close();
+      } catch {
+        // ignore
+      }
+      resolve(null);
+    });
+    server.listen({ host, port, exclusive: true }, () => {
+      const addr = server.address();
+      const boundPort = addr && typeof addr === 'object' ? addr.port : null;
+      server.close(() => {
+        resolve(boundPort);
+      });
+    });
+  });
+}
+
+export async function findAvailablePort(host: string, preferredPort = 8765): Promise<number> {
+  if (preferredPort > 0) {
+    const listening = await checkTcpListening(host, preferredPort);
+    if (!listening) {
+      const bound = await tryBindPort(host, preferredPort);
+      if (bound !== null) {
+        return bound;
+      }
+    }
+  }
+  const ephemeral = await tryBindPort(host, 0);
+  if (ephemeral === null) {
+    throw new Error(`Could not allocate an available loopback port on ${host}.`);
+  }
+  return ephemeral;
+}
+
+function killProcessTree(pid: number): Promise<void> {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    execFile(
+      'taskkill',
+      ['/PID', String(pid), '/T', '/F'],
+      { windowsHide: true, timeout: 5000 },
+      () => {
+        resolve();
+      }
+    );
+  });
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -266,9 +401,32 @@ export class BrainManager {
   private ownerToken: string | null = null;
   private logs: string[] = [];
   private stopping = false;
+  private activePort: number | null = null;
+  private binPath: string | null = null;
+  private binSource: BrainBinSource | null = null;
+  private pythonPath: string | null = null;
+  private secretValues: string[] = [];
 
   getOwnerToken(): string | null {
     return this.ownerToken;
+  }
+
+  getActivePort(): number | null {
+    return this.activePort;
+  }
+
+  getResolutionInfo(): {
+    binPath: string | null;
+    binSource: BrainBinSource | null;
+    pythonPath: string | null;
+    port: number | null;
+  } {
+    return {
+      binPath: this.binPath,
+      binSource: this.binSource,
+      pythonPath: this.pythonPath,
+      port: this.activePort
+    };
   }
 
   getLogsTail(limit = 50): string[] {
@@ -282,11 +440,12 @@ export class BrainManager {
   private pushLog(line: string, onLog?: (line: string) => void): void {
     const trimmed = line.trimEnd();
     if (!trimmed) return;
-    this.logs.push(trimmed);
+    const sanitized = redactSecrets(trimmed, this.secretValues);
+    this.logs.push(sanitized);
     if (this.logs.length > MAX_LOG_LINES) {
       this.logs.splice(0, this.logs.length - MAX_LOG_LINES);
     }
-    onLog?.(trimmed);
+    onLog?.(sanitized);
   }
 
   private attachLineReader(
@@ -312,40 +471,63 @@ export class BrainManager {
     });
   }
 
-  async start(options: BrainLaunchOptions): Promise<{ ownerToken: string; commandLabel: string }> {
-    await this.stop();
-    this.logs = [];
-    this.stopping = false;
+  private buildLaunchEnv(token: string, extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...(extraEnv ?? {}),
+      FREEFALL_EXIT_WITH_APP: '1',
+      FREEFALL_OWNER_TOKEN: token,
+      PYTHONUNBUFFERED: '1'
+    };
 
-    const alreadyListening = await checkTcpListening(options.host, options.port);
-    if (alreadyListening) {
-      throw new Error(
-        `Port ${options.host}:${options.port} is already in use. Close the existing Freefall brain or pick another port.`
-      );
+    if (extraEnv) {
+      if (extraEnv.FREEFALL_APP_KEYS !== undefined) {
+        env.FREEFALL_APP_KEYS = extraEnv.FREEFALL_APP_KEYS;
+      } else {
+        const suppliedKeys = Object.entries(extraEnv)
+          .filter(([k, v]) => APP_KEY_ENV_NAME_RE.test(k) && typeof v === 'string' && v.trim().length > 0)
+          .map(([k]) => k);
+        if (suppliedKeys.length > 0) {
+          env.FREEFALL_APP_KEYS = suppliedKeys.join(',');
+        }
+      }
     }
+
+    return env;
+  }
+
+  private async launchOnPort(
+    options: BrainLaunchOptions,
+    port: number
+  ): Promise<BrainStartResult> {
+    this.stopping = false;
 
     const resolved = resolveBrainCommand({
       host: options.host,
-      port: options.port,
+      port,
       demoMode: options.demoMode,
       provider: options.provider,
       decider: options.decider,
       stt: options.stt,
       binOverride: options.binOverride
     });
+    const pythonPath = resolvePythonExecutable(options.binOverride);
     const token = crypto.randomBytes(32).toString('hex');
     this.ownerToken = token;
+    this.activePort = port;
+    this.binPath = resolved.command;
+    this.binSource = resolved.source;
+    this.pythonPath = pythonPath;
+    this.secretValues = [
+      token,
+      ...Object.entries(options.extraEnv ?? {})
+        .filter(([k]) => APP_KEY_ENV_NAME_RE.test(k) || /KEY|TOKEN|SECRET|PASSWORD/i.test(k))
+        .map(([, v]) => v)
+    ];
 
     this.pushLog(`Spawning brain: ${resolved.label} ${resolved.args.join(' ')}`, options.onLog);
 
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      ...(options.extraEnv ?? {}),
-      FREEFALL_EXIT_WITH_APP: '1',
-      FREEFALL_OWNER_TOKEN: token,
-      PYTHONUNBUFFERED: '1'
-    };
-
+    const env = this.buildLaunchEnv(token, options.extraEnv);
     const child = spawn(resolved.command, resolved.args, {
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -365,6 +547,7 @@ export class BrainManager {
     child.on('exit', (code, signal) => {
       if (this.child === child) {
         this.child = null;
+        this.activePort = null;
       }
       if (!this.stopping) {
         this.pushLog(`Brain exited unexpectedly (code=${code}, signal=${signal})`, options.onLog);
@@ -383,12 +566,19 @@ export class BrainManager {
         const tail = this.getLogsTail(10).join('\n');
         await this.stop();
         throw new Error(
-          `Brain exited with code ${child.exitCode} before listening on ${options.host}:${options.port}.\n${tail}`
+          `Brain exited with code ${child.exitCode} before listening on ${options.host}:${port}.\n${tail}`
         );
       }
-      if (await checkTcpListening(options.host, options.port)) {
-        this.pushLog(`Brain is listening on ${options.host}:${options.port}`, options.onLog);
-        return { ownerToken: token, commandLabel: resolved.label };
+      if (await checkTcpListening(options.host, port)) {
+        this.pushLog(`Brain is listening on ${options.host}:${port}`, options.onLog);
+        return {
+          ownerToken: token,
+          commandLabel: resolved.label,
+          port,
+          binPath: resolved.command,
+          binSource: resolved.source,
+          pythonPath
+        };
       }
       await delay(POLL_INTERVAL_MS);
     }
@@ -396,8 +586,29 @@ export class BrainManager {
     const tail = this.getLogsTail(10).join('\n');
     await this.stop();
     throw new Error(
-      `Brain did not start listening on ${options.host}:${options.port} within 60 s.\n${tail}`
+      `Brain did not start listening on ${options.host}:${port} within 60 s.\n${tail}`
     );
+  }
+
+  async start(options: BrainLaunchOptions): Promise<BrainStartResult> {
+    await this.stop();
+    this.logs = [];
+
+    const initialPort = await findAvailablePort(options.host, options.port);
+    try {
+      return await this.launchOnPort(options, initialPort);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (/already in use|EADDRINUSE|WSAEADDRINUSE/i.test(message)) {
+        const retryPort = await findAvailablePort(options.host, 0);
+        this.pushLog(
+          `Port ${initialPort} became busy before bind; retrying on ephemeral port ${retryPort}`,
+          options.onLog
+        );
+        return await this.launchOnPort(options, retryPort);
+      }
+      throw err;
+    }
   }
 
   async stop(): Promise<void> {
@@ -405,6 +616,7 @@ export class BrainManager {
     const child = this.child;
     this.child = null;
     this.ownerToken = null;
+    this.activePort = null;
     if (!child) return;
 
     try {
@@ -417,7 +629,7 @@ export class BrainManager {
     if (child.exitCode !== null) return;
 
     const exited = await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => resolve(false), 2000);
+      const timer = setTimeout(() => resolve(false), 1500);
       child.once('exit', () => {
         clearTimeout(timer);
         resolve(true);
@@ -425,10 +637,26 @@ export class BrainManager {
     });
 
     if (!exited && child.exitCode === null) {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // ignore if already gone
+      if (process.platform === 'win32' && child.pid) {
+        await killProcessTree(child.pid);
+      }
+      if (child.exitCode === null) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore if already gone
+        }
+        await new Promise<void>((resolve) => {
+          if (child.exitCode !== null) {
+            resolve();
+            return;
+          }
+          const timer = setTimeout(resolve, 1000);
+          child.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
       }
     }
   }

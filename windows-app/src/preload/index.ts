@@ -4,6 +4,7 @@ import type {
   AppSnapshot,
   FreefallAPI,
   LocalSpeechModelId,
+  PublicSettings,
   SaveSettingsInput,
   SessionMode,
   SpeechModelProgressEvent
@@ -67,7 +68,7 @@ const api: FreefallAPI = {
   getSettings: () => ipcRenderer.invoke('freefall:get-settings'),
   saveSettings: (input: SaveSettingsInput) => ipcRenderer.invoke('freefall:save-settings', input),
   clearApiKey: (name: ApiKeyName) => ipcRenderer.invoke('freefall:clear-api-key', name),
-  openSettingsWindow: () => ipcRenderer.invoke('freefall:open-settings-window'),
+  openSettingsWindow: (pane?: string) => ipcRenderer.invoke('freefall:open-settings-window', pane),
   closeSettingsWindow: () => ipcRenderer.invoke('freefall:close-settings-window'),
   setPillMode: (pill: boolean) => ipcRenderer.invoke('freefall:set-pill-mode', pill),
   onOpenSettings: (listener: () => void) => {
@@ -77,6 +78,27 @@ const api: FreefallAPI = {
       ipcRenderer.removeListener('freefall:open-settings', handler);
     };
   },
+  onOpenSettingsPane: (listener: (pane: string) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, pane: string) => {
+      listener(pane);
+    };
+    ipcRenderer.on('freefall:open-settings-pane', handler);
+    return () => {
+      ipcRenderer.removeListener('freefall:open-settings-pane', handler);
+    };
+  },
+  onSettingsUpdated: (listener: (settings: PublicSettings) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, settings: PublicSettings) => {
+      listener(settings);
+    };
+    ipcRenderer.on('freefall:settings-updated', handler);
+    return () => {
+      ipcRenderer.removeListener('freefall:settings-updated', handler);
+    };
+  },
+  runSelfTest: () => ipcRenderer.invoke('freefall:run-self-test'),
+  reportRendererError: (message: string) =>
+    ipcRenderer.invoke('freefall:report-renderer-error', message),
   getSpeechModelsStatus: () => ipcRenderer.invoke('freefall:speech-models-status'),
   installSpeechModel: (model: LocalSpeechModelId) =>
     ipcRenderer.invoke('freefall:speech-model-install', model),

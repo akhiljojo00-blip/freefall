@@ -1,4 +1,4 @@
-import { ChildProcess, spawn } from 'node:child_process';
+import { ChildProcess, execFile, spawn } from 'node:child_process';
 import { resolvePythonExecutable } from './brainManager';
 
 export interface WindowsExecResult {
@@ -6,6 +6,19 @@ export interface WindowsExecResult {
   error?: string;
   observed: Record<string, unknown>;
 }
+
+export interface WindowsGeometry {
+  width: number;
+  height: number;
+  physWidth?: number;
+  physHeight?: number;
+  originX: number;
+  originY: number;
+  scale: number;
+  display: number;
+}
+
+const COMMAND_TIMEOUT_MS = 25_000;
 
 /**
  * Persistent lightweight Python worker bridging Drive mode commands directly
@@ -34,10 +47,11 @@ const WORKER_SCRIPT = [
   '    line = req.get("line", "")',
   '    w = int(req.get("width", 1920))',
   '    h = int(req.get("height", 1080))',
+  '    phys_w = float(req.get("phys_width", w))',
+  '    phys_h = float(req.get("phys_height", h))',
   '    ox = float(req.get("origin_x", 0))',
   '    oy = float(req.get("origin_y", 0))',
-  '    scale = float(req.get("scale", 1.0))',
-  '    display = DisplayGeometry(int(req.get("display", 1)), ox, oy, float(w) / max(scale, 0.1), float(h) / max(scale, 0.1), scale)',
+  '    display = DisplayGeometry(int(req.get("display", 1)), ox, oy, float(phys_w), float(phys_h), 1.0)',
   '    frame = Frame(b"", w, h, clock.now(), changed=True, display=display)',
   '    cmd = parse_line(line)',
   '    res = await executor.execute(cmd, frame)',
@@ -59,20 +73,119 @@ const WORKER_SCRIPT = [
   'asyncio.run(main())'
 ].join('\n');
 
+function killProcessTree(pid: number): Promise<void> {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    execFile(
+      'taskkill',
+      ['/PID', String(pid), '/T', '/F'],
+      { windowsHide: true, timeout: 5000 },
+      () => {
+        resolve();
+      }
+    );
+  });
+}
+
+interface PendingCommand {
+  resolve: (res: WindowsExecResult) => void;
+  timer: NodeJS.Timeout;
+}
+
 export class WindowsRunner {
   private child: ChildProcess | null = null;
   private buffer = '';
-  private pending: Array<{
-    resolve: (res: WindowsExecResult) => void;
-    reject: (err: Error) => void;
-  }> = [];
+  private stderrBuffer = '';
+  private stderrTail: string[] = [];
+  private pending: PendingCommand[] = [];
   private aborted = false;
+  private onLog?: (line: string) => void;
+
+  constructor(onLog?: (line: string) => void) {
+    this.onLog = onLog;
+  }
+
+  isRunning(): boolean {
+    return this.child !== null && this.child.exitCode === null && !this.child.killed;
+  }
+
+  private log(line: string): void {
+    const trimmed = line.trimEnd();
+    if (!trimmed) return;
+    this.onLog?.(trimmed);
+  }
+
+  private flushPendingWithError(message: string): void {
+    while (this.pending.length > 0) {
+      const next = this.pending.shift();
+      if (!next) continue;
+      clearTimeout(next.timer);
+      next.resolve({
+        ok: false,
+        error: message,
+        observed: { via: 'hid-events' }
+      });
+    }
+  }
+
+  private async terminateChild(child: ChildProcess | null): Promise<void> {
+    if (!child) return;
+
+    if (child.exitCode === null) {
+      try {
+        child.stdin?.write(JSON.stringify({ op: 'release_all' }) + '\n');
+        child.stdin?.end();
+      } catch {
+        // ignore
+      }
+
+      const exitedGracefully = await new Promise<boolean>((resolve) => {
+        if (child.exitCode !== null) {
+          resolve(true);
+          return;
+        }
+        const timer = setTimeout(() => resolve(false), 200);
+        child.once('exit', () => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+      });
+
+      if (!exitedGracefully && child.exitCode === null) {
+        if (process.platform === 'win32' && child.pid) {
+          await killProcessTree(child.pid);
+        }
+        if (child.exitCode === null) {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+          await new Promise<void>((resolve) => {
+            if (child.exitCode !== null) {
+              resolve();
+              return;
+            }
+            const timer = setTimeout(resolve, 1000);
+            child.once('exit', () => {
+              clearTimeout(timer);
+              resolve();
+            });
+          });
+        }
+      }
+    }
+  }
 
   private ensureWorker(binOverride?: string): ChildProcess {
     if (this.child && this.child.exitCode === null && !this.child.killed) {
       return this.child;
     }
     this.buffer = '';
+    this.stderrBuffer = '';
+    this.stderrTail = [];
     const python = resolvePythonExecutable(binOverride);
     const child = spawn(python, ['-B', '-u', '-c', WORKER_SCRIPT], {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -82,6 +195,7 @@ export class WindowsRunner {
 
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => {
+      if (this.child !== child) return;
       this.buffer += chunk;
       const lines = this.buffer.split(/\r?\n/);
       this.buffer = lines.pop() ?? '';
@@ -89,26 +203,70 @@ export class WindowsRunner {
         if (!line.trim()) continue;
         const next = this.pending.shift();
         if (!next) continue;
+        clearTimeout(next.timer);
         try {
           const parsed = JSON.parse(line) as WindowsExecResult;
           next.resolve(parsed);
         } catch (err) {
-          next.reject(err instanceof Error ? err : new Error(String(err)));
+          const msg = err instanceof Error ? err.message : String(err);
+          next.resolve({
+            ok: false,
+            error: `Invalid response from Windows input worker: ${msg}`,
+            observed: { via: 'hid-events' }
+          });
         }
       }
     });
 
-    child.on('exit', () => {
-      if (this.child === child) {
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      if (this.child !== child) return;
+      this.stderrBuffer += chunk;
+      const lines = this.stderrBuffer.split(/\r?\n/);
+      this.stderrBuffer = lines.pop() ?? '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        this.stderrTail.push(trimmed);
+        if (this.stderrTail.length > 10) {
+          this.stderrTail.shift();
+        }
+        this.log(`[runner:stderr] ${trimmed}`);
+      }
+    });
+
+    child.on('error', (err) => {
+      const isCurrent = this.child === child;
+      if (isCurrent) {
         this.child = null;
       }
-      while (this.pending.length > 0) {
-        const next = this.pending.shift();
-        next?.resolve({
-          ok: false,
-          error: 'Windows input worker exited or was aborted.',
-          observed: { via: 'hid-events' }
-        });
+      this.log(`[runner] Worker process error: ${err.message}`);
+      if (isCurrent) {
+        this.flushPendingWithError(`Windows input worker error: ${err.message}`);
+      }
+    });
+
+    child.on('exit', (code, signal) => {
+      const isCurrent = this.child === child;
+      if (isCurrent && this.stderrBuffer.trim()) {
+        const trailing = this.stderrBuffer.trim();
+        this.stderrTail.push(trailing);
+        if (this.stderrTail.length > 10) {
+          this.stderrTail.shift();
+        }
+        this.log(`[runner:stderr] ${trailing}`);
+        this.stderrBuffer = '';
+      }
+      if (isCurrent) {
+        this.child = null;
+      }
+      if (isCurrent && this.pending.length > 0) {
+        const stderrDetail =
+          this.stderrTail.length > 0 ? ` (${this.stderrTail.slice(-2).join(' | ')})` : '';
+        this.log(`[runner] Worker exited unexpectedly (code=${code}, signal=${signal})${stderrDetail}`);
+        this.flushPendingWithError(
+          `Windows input worker exited or was aborted (code=${code ?? 'null'})${stderrDetail}.`
+        );
       }
     });
 
@@ -123,9 +281,26 @@ export class WindowsRunner {
     return this.aborted;
   }
 
+  async probe(binOverride?: string): Promise<WindowsExecResult> {
+    return this.execute(
+      'wait 50',
+      {
+        width: 1920,
+        height: 1080,
+        physWidth: 1920,
+        physHeight: 1080,
+        originX: 0,
+        originY: 0,
+        scale: 1,
+        display: 1
+      },
+      binOverride
+    );
+  }
+
   async execute(
     line: string,
-    geometry: { width: number; height: number; originX: number; originY: number; scale: number; display: number },
+    geometry: WindowsGeometry,
     binOverride?: string
   ): Promise<WindowsExecResult> {
     if (this.aborted) {
@@ -135,24 +310,74 @@ export class WindowsRunner {
         observed: { via: 'hid-events' }
       };
     }
-    const child = this.ensureWorker(binOverride);
+
+    let child: ChildProcess;
+    try {
+      child = this.ensureWorker(binOverride);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log(`[runner] Failed to start worker: ${msg}`);
+      return {
+        ok: false,
+        error: `Failed to start Windows input worker: ${msg}`,
+        observed: { via: 'hid-events' }
+      };
+    }
+
+    const physWidth =
+      typeof geometry.physWidth === 'number' && Number.isFinite(geometry.physWidth) && geometry.physWidth > 0
+        ? geometry.physWidth
+        : geometry.width;
+    const physHeight =
+      typeof geometry.physHeight === 'number' && Number.isFinite(geometry.physHeight) && geometry.physHeight > 0
+        ? geometry.physHeight
+        : geometry.height;
+
     const payload = JSON.stringify({
       op: 'exec',
       line,
       width: geometry.width,
       height: geometry.height,
+      phys_width: physWidth,
+      phys_height: physHeight,
       origin_x: geometry.originX,
       origin_y: geometry.originY,
-      scale: geometry.scale,
+      scale: 1.0,
       display: geometry.display
     });
 
-    return new Promise((resolve, reject) => {
-      this.pending.push({ resolve, reject });
+    return new Promise((resolve) => {
+      const entry: PendingCommand = {
+        resolve,
+        timer: setTimeout(() => {
+          const idx = this.pending.indexOf(entry);
+          if (idx >= 0) {
+            this.pending.splice(idx, 1);
+          }
+          this.log(`[runner] Command timed out after ${COMMAND_TIMEOUT_MS}ms; restarting worker.`);
+          if (this.child === child) {
+            this.child = null;
+          }
+          this.flushPendingWithError('Windows input worker restarted after command timeout.');
+          void this.terminateChild(child);
+          resolve({
+            ok: false,
+            error: 'Windows input command timed out after 25 s; worker restarted.',
+            observed: { via: 'hid-events' }
+          });
+        }, COMMAND_TIMEOUT_MS)
+      };
+
+      this.pending.push(entry);
       child.stdin?.write(payload + '\n', (err) => {
         if (err) {
-          const idx = this.pending.findIndex((p) => p.resolve === resolve);
+          clearTimeout(entry.timer);
+          const idx = this.pending.indexOf(entry);
           if (idx >= 0) this.pending.splice(idx, 1);
+          if (this.child === child) {
+            this.child = null;
+          }
+          void this.terminateChild(child);
           resolve({
             ok: false,
             error: `Failed to send command to Windows worker: ${err.message}`,
@@ -167,31 +392,15 @@ export class WindowsRunner {
     this.aborted = true;
     const child = this.child;
     this.child = null;
-    if (child && child.exitCode === null) {
-      try {
-        child.stdin?.write(JSON.stringify({ op: 'release_all' }) + '\n');
-      } catch {
-        // ignore
-      }
-      setTimeout(() => {
-        try {
-          if (child.exitCode === null) child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-      }, 150);
-    }
-    while (this.pending.length > 0) {
-      const next = this.pending.shift();
-      next?.resolve({
-        ok: false,
-        error: 'Aborted by user stop shortcut.',
-        observed: { via: 'hid-events' }
-      });
-    }
+    this.flushPendingWithError('Aborted by user stop shortcut.');
+    void this.terminateChild(child);
   }
 
-  stop(): void {
-    this.abort();
+  async stop(): Promise<void> {
+    this.aborted = true;
+    const child = this.child;
+    this.child = null;
+    this.flushPendingWithError('Aborted by user stop shortcut.');
+    await this.terminateChild(child);
   }
 }

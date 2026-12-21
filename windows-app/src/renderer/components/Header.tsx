@@ -8,6 +8,9 @@ interface HeaderProps {
   capturing: boolean;
   listening: boolean;
   transcribing: boolean;
+  transcribingSec: number;
+  liveOn: boolean;
+  hasActiveTask: boolean;
   alwaysOnTop: boolean;
   onCollapse: () => void;
   onTogglePin: () => void;
@@ -19,22 +22,32 @@ function statusDisplay(
   connection: ConnectionState,
   label: string,
   listening: boolean,
-  transcribing: boolean
+  transcribing: boolean,
+  transcribingSec: number,
+  liveOn: boolean,
+  hasActiveTask: boolean
 ): { text: string; dotClass: string } {
-  if (listening) return { text: 'Listening', dotClass: 'listening' };
-  if (transcribing) return { text: 'Transcribing…', dotClass: 'working' };
+  if (listening) return { text: 'Listening…', dotClass: 'listening' };
+  if (transcribing) return { text: `Transcribing… (${transcribingSec}s)`, dotClass: 'working' };
   switch (connection) {
     case 'connected':
-      return {
-        text: label === 'Listening' ? 'Ready' : label,
-        dotClass: label === 'Thinking' || label === 'Working' ? 'working' : 'ready'
-      };
+      if (label === 'Thinking') return { text: 'Thinking…', dotClass: 'working' };
+      if (label === 'Working' || hasActiveTask) return { text: 'Working…', dotClass: 'working' };
+      if (liveOn) return { text: 'Listening…', dotClass: 'listening' };
+      if (label === 'Listening' || label === 'Ready' || !label) {
+        return { text: 'Ready', dotClass: 'ready' };
+      }
+      return { text: label, dotClass: 'ready' };
     case 'starting-brain':
-      return { text: 'Starting', dotClass: 'connecting' };
+      return { text: 'Starting…', dotClass: 'connecting' };
     case 'connecting':
-      return { text: 'Connecting', dotClass: 'connecting' };
+      return { text: 'Connecting…', dotClass: 'connecting' };
+    case 'reconnecting':
+      return { text: 'Reconnecting…', dotClass: 'connecting' };
     case 'error':
-      return { text: 'Offline', dotClass: 'error' };
+      return { text: 'Error', dotClass: 'error' };
+    case 'stopped':
+      return { text: 'Stopped', dotClass: '' };
     default:
       return { text: 'Idle', dotClass: '' };
   }
@@ -47,13 +60,24 @@ export function Header({
   capturing,
   listening,
   transcribing,
+  transcribingSec,
+  liveOn,
+  hasActiveTask,
   alwaysOnTop,
   onCollapse,
   onTogglePin,
   onOpenSettings,
   onMinimize
 }: HeaderProps) {
-  const status = statusDisplay(connection, label, listening, transcribing);
+  const status = statusDisplay(
+    connection,
+    label,
+    listening,
+    transcribing,
+    transcribingSec,
+    liveOn,
+    hasActiveTask
+  );
 
   return (
     <header className="popover-header drag-region">

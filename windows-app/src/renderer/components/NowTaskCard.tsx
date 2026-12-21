@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import type { ActiveTask } from '../../shared/ipcTypes';
+import type { ActiveTask, CommandStep } from '../../shared/ipcTypes';
 
 interface NowTaskCardProps {
   task: ActiveTask;
   plannedLines: string[];
+  commandSteps: CommandStep[];
   onStop: () => void;
 }
 
@@ -12,7 +13,20 @@ function formatElapsed(ms: number): string {
   return `${Math.floor(totalSec / 60)}:${String(totalSec % 60).padStart(2, '0')}`;
 }
 
-export function NowTaskCard({ task, plannedLines, onStop }: NowTaskCardProps) {
+export function stepStatusLabel(step: CommandStep): string {
+  switch (step.status) {
+    case 'gated':
+      return 'Gated';
+    case 'running':
+      return 'Running';
+    case 'ok':
+      return step.via ? step.via : 'OK';
+    case 'error':
+      return 'Error';
+  }
+}
+
+export function NowTaskCard({ task, plannedLines, commandSteps, onStop }: NowTaskCardProps) {
   const [elapsed, setElapsed] = useState(() => formatElapsed(Date.now() - task.startedAt));
 
   useEffect(() => {
@@ -21,6 +35,9 @@ export function NowTaskCard({ task, plannedLines, onStop }: NowTaskCardProps) {
     }, 250);
     return () => clearInterval(id);
   }, [task.startedAt]);
+
+  const hasSteps = commandSteps.length > 0;
+  const hasTimeline = hasSteps || plannedLines.length > 0 || task.notes.length > 0;
 
   return (
     <section className="section-block" aria-label="Active task">
@@ -47,7 +64,7 @@ export function NowTaskCard({ task, plannedLines, onStop }: NowTaskCardProps) {
             Stop
           </button>
         </div>
-        {(plannedLines.length > 0 || task.notes.length > 0) && (
+        {hasTimeline && (
           <div className="timeline">
             {task.notes.map((note, idx) => (
               <div key={`n-${idx}`} className="timeline-row">
@@ -55,12 +72,25 @@ export function NowTaskCard({ task, plannedLines, onStop }: NowTaskCardProps) {
                 {note}
               </div>
             ))}
-            {plannedLines.map((line, idx) => (
-              <div key={`p-${idx}`} className="timeline-row">
-                <span className="timeline-dot" />
-                {line}
-              </div>
-            ))}
+            {hasSteps
+              ? commandSteps.map((step) => (
+                  <div key={step.cmdId} className={`timeline-row step-row step-${step.status}`}>
+                    <span className={`timeline-dot step-dot-${step.status}`} />
+                    <div className="step-main">
+                      <span className="step-line">{step.line}</span>
+                      <span className={`step-badge step-badge-${step.status}`}>
+                        {stepStatusLabel(step)}
+                      </span>
+                    </div>
+                    {step.error && <div className="step-error">{step.error}</div>}
+                  </div>
+                ))
+              : plannedLines.map((line, idx) => (
+                  <div key={`p-${idx}`} className="timeline-row">
+                    <span className="timeline-dot" />
+                    {line}
+                  </div>
+                ))}
           </div>
         )}
       </div>

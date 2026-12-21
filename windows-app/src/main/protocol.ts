@@ -91,8 +91,17 @@ export interface FrameMetaPayload {
 export interface ClientStatePayload {
   held: string[];
   frontmost_app?: string | null;
+  frontmost_bundle?: string | null;
   pointer: { x: number; y: number };
   drive_consent?: boolean;
+  ax_focus?: {
+    role: string;
+    title: string;
+    context?: string;
+    after_cmd?: string;
+  };
+  frames_held?: string;
+  frames_held_since?: number;
 }
 
 export interface Envelope<T extends Record<string, unknown> = Record<string, unknown>> {
@@ -176,23 +185,44 @@ export interface LiveActivityData {
   interrupted?: boolean;
 }
 
+export interface SafetyEventData {
+  cmd_id: string;
+  risk?: number | null;
+  outcome?: 'allow' | 'confirm' | 'block';
+  reason?: string | null;
+  target?: { x: number; y: number; display?: number };
+  frame_seq?: number;
+  withdrawn?: boolean;
+}
+
 export interface ErrorData {
   code: string;
   message: string;
   speech_fallback?: boolean;
 }
 
+function stripUndefined(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item));
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) {
+        out[k] = stripUndefined(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
 /**
- * Strip keys whose value is `undefined` so serialized JSON strictly satisfies
+ * Strip keys whose value is `undefined` recursively so serialized JSON strictly satisfies
  * `additionalProperties: false` and never sends unexpected properties.
  */
 export function buildEnvelope(type: string, data: object): string {
-  const clean: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(data)) {
-    if (value !== undefined) {
-      clean[key] = value;
-    }
-  }
+  const clean = stripUndefined(data) as Record<string, unknown>;
   const envelope: Envelope = { type, data: clean };
   return JSON.stringify(envelope);
 }

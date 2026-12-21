@@ -1,10 +1,17 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
 const net = require('node:net');
-const { execSync } = require('node:child_process');
-const { BrainManager } = require('../dist/main/brainManager');
+const path = require('node:path');
+const { execFileSync, execSync } = require('node:child_process');
+const WebSocket = require('ws');
+
+const { BrainManager, resolvePythonExecutable } = require('../dist/main/brainManager');
 const { FreefallWsClient } = require('../dist/main/wsClient');
+const { WindowsRunner } = require('../dist/main/windowsRunner');
+const { redactSecrets, LogRingBuffer } = require('../dist/main/logRedactor');
 const {
   MEDIA_HEADER_BYTES,
   MEDIA_KIND_SCREEN_FRAME,
@@ -17,7 +24,7 @@ const {
 
 const HOST = '127.0.0.1';
 const PORT = Number.parseInt(process.env.FREEFALL_SMOKE_PORT || '8765', 10);
-const WS_URL = `ws://${HOST}:${PORT}/v1/session`;
+const PROTOCOL_PATH = path.resolve(__dirname, '..', '..', 'protocol', 'freefall-protocol.v1.json');
 
 function isPortOpen(host, port) {
   return new Promise((resolve) => {
@@ -39,12 +46,266 @@ function isPortOpen(host, port) {
   });
 }
 
-function testProtocolHelpers() {
-  // Ensure undefined properties are stripped
-  const env = JSON.parse(buildEnvelope('input.text.append', { text: 'hello', replay: undefined }));
-  assert.deepEqual(env, { type: 'input.text.append', data: { text: 'hello' } });
+// ---------------------------------------------------------------------------
+// Pure-Node JSON Schema validator tailored to protocol/freefall-protocol.v1.json
+// ---------------------------------------------------------------------------
+function resolveSchemaRef(rootSchema, ref) {
+  if (!ref.startsWith('#/')) {
+    throw new Error(`Unsupported $ref: ${ref}`);
+  }
+  const parts = ref.slice(2).split('/');
+  let cur = rootSchema;
+  for (const part of parts) {
+    if (!cur || typeof cur !== 'object' || !(part in cur)) {
+      throw new Error(`Unresolved $ref ${ref}`);
+    }
+    cur = cur[part];
+  }
+  return cur;
+}
 
-  // Test >BdI binary header codec for all 3 media kinds (including realistic PCM16 payloads)
+function matchesJsonType(value, expectedType) {
+  if (expectedType === 'null') return value === null;
+  if (expectedType === 'boolean') return typeof value === 'boolean';
+  if (expectedType === 'string') return typeof value === 'string';
+  if (expectedType === 'number') return typeof value === 'number' && Number.isFinite(value);
+  if (expectedType === 'integer') return typeof value === 'number' && Number.isInteger(value);
+  if (expectedType === 'array') return Array.isArray(value);
+  if (expectedType === 'object') return value !== null && typeof value === 'object' && !Array.isArray(value);
+  return false;
+}
+
+function validateAgainstSchema(value, schema, rootSchema, ptr = '$') {
+  const errors = [];
+  if (!schema || typeof schema !== 'object') {
+    return errors;
+  }
+
+  if (schema.$ref) {
+    const target = resolveSchemaRef(rootSchema, schema.$ref);
+    errors.push(...validateAgainstSchema(value, target, rootSchema, ptr));
+  }
+
+  if (schema.type !== undefined) {
+    const allowed = Array.isArray(schema.type) ? schema.type : [schema.type];
+    if (!allowed.some((t) => matchesJsonType(value, t))) {
+      errors.push(`${ptr}: expected type ${allowed.join('|')}, got ${value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value}`);
+      return errors;
+    }
+  }
+
+  if (schema.const !== undefined && value !== schema.const) {
+    errors.push(`${ptr}: expected const ${JSON.stringify(schema.const)}, got ${JSON.stringify(value)}`);
+  }
+
+  if (schema.enum !== undefined && !schema.enum.some((e) => Object.is(e, value))) {
+    errors.push(`${ptr}: value ${JSON.stringify(value)} not in enum [${schema.enum.join(', ')}]`);
+  }
+
+  if (typeof value === 'string') {
+    if (schema.minLength !== undefined && value.length < schema.minLength) {
+      errors.push(`${ptr}: string length ${value.length} < minLength ${schema.minLength}`);
+    }
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
+      errors.push(`${ptr}: string length ${value.length} > maxLength ${schema.maxLength}`);
+    }
+    if (schema.pattern !== undefined) {
+      const re = new RegExp(schema.pattern);
+      if (!re.test(value)) {
+        errors.push(`${ptr}: string "${value}" does not match pattern ${schema.pattern}`);
+      }
+    }
+  }
+
+  if (typeof value === 'number') {
+    if (schema.minimum !== undefined && value < schema.minimum) {
+      errors.push(`${ptr}: ${value} < minimum ${schema.minimum}`);
+    }
+    if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) {
+      errors.push(`${ptr}: ${value} <= exclusiveMinimum ${schema.exclusiveMinimum}`);
+    }
+    if (schema.maximum !== undefined && value > schema.maximum) {
+      errors.push(`${ptr}: ${value} > maximum ${schema.maximum}`);
+    }
+  }
+
+  if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) {
+      errors.push(`${ptr}: array length ${value.length} < minItems ${schema.minItems}`);
+    }
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+      errors.push(`${ptr}: array length ${value.length} > maxItems ${schema.maxItems}`);
+    }
+    if (schema.items) {
+      for (let i = 0; i < value.length; i++) {
+        errors.push(...validateAgainstSchema(value[i], schema.items, rootSchema, `${ptr}[${i}]`));
+      }
+    }
+  }
+
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    const keys = Object.keys(value);
+    if (schema.maxProperties !== undefined && keys.length > schema.maxProperties) {
+      errors.push(`${ptr}: object has ${keys.length} properties > maxProperties ${schema.maxProperties}`);
+    }
+    if (Array.isArray(schema.required)) {
+      for (const reqKey of schema.required) {
+        if (!Object.prototype.hasOwnProperty.call(value, reqKey)) {
+          errors.push(`${ptr}: missing required property "${reqKey}"`);
+        }
+      }
+    }
+    const props = schema.properties || {};
+    for (const [k, v] of Object.entries(value)) {
+      if (Object.prototype.hasOwnProperty.call(props, k)) {
+        errors.push(...validateAgainstSchema(v, props[k], rootSchema, `${ptr}.${k}`));
+      } else if (schema.additionalProperties === false) {
+        errors.push(`${ptr}: additional property "${k}" is not allowed`);
+      }
+    }
+  }
+
+  if (Array.isArray(schema.allOf)) {
+    for (let i = 0; i < schema.allOf.length; i++) {
+      errors.push(...validateAgainstSchema(value, schema.allOf[i], rootSchema, ptr));
+    }
+  }
+
+  if (Array.isArray(schema.oneOf)) {
+    let matches = 0;
+    for (const branch of schema.oneOf) {
+      if (validateAgainstSchema(value, branch, rootSchema, ptr).length === 0) {
+        matches++;
+      }
+    }
+    if (matches !== 1) {
+      errors.push(`${ptr}: expected exactly 1 oneOf match, got ${matches}`);
+    }
+  }
+
+  if (schema.if) {
+    const ifOk = validateAgainstSchema(value, schema.if, rootSchema, ptr).length === 0;
+    if (ifOk && schema.then) {
+      errors.push(...validateAgainstSchema(value, schema.then, rootSchema, ptr));
+    } else if (!ifOk && schema.else) {
+      errors.push(...validateAgainstSchema(value, schema.else, rootSchema, ptr));
+    }
+  }
+
+  return errors;
+}
+
+function assertValidEnvelope(protocolSchema, envelopeObj, label) {
+  const errs = validateAgainstSchema(envelopeObj, protocolSchema, protocolSchema);
+  assert.equal(
+    errs.length,
+    0,
+    `Schema validation failed for ${label}: ${errs.join('; ')}`
+  );
+}
+
+function assertInvalidEnvelope(protocolSchema, envelopeObj, label) {
+  const errs = validateAgainstSchema(envelopeObj, protocolSchema, protocolSchema);
+  assert.ok(errs.length > 0, `Expected schema validation failure for ${label}, but it passed`);
+}
+
+function testProtocolAndSchema(protocolSchema) {
+  // 1. Validate undefined stripping + all 10 outbound envelope types against freefall-protocol.v1.json
+  const nonce = 'a'.repeat(48);
+  const fakeToken = '0123456789abcdef'.repeat(4);
+  const appProof = crypto.createHmac('sha256', fakeToken).update(`freefall owner app\n${nonce}`).digest('hex');
+
+  const validSamples = [
+    [
+      'session.create',
+      {
+        client: 'Freefall.windows-app/0.3',
+        displays: [{ id: 1, width_pt: 1920, height_pt: 1080, scale: 1, origin: [0, 0] }],
+        modes: ['dry-run', 'guide', 'drive'],
+        mode: 'drive',
+        input_backend: 'sendinput',
+        target_app: undefined,
+        capabilities: ['live', 'voice.out'],
+        drive_consent: true,
+        capture: 'screen',
+        confirmations: true,
+        platform: 'windows',
+        owner_nonce: nonce,
+        owner_proof: appProof
+      }
+    ],
+    ['input.text.append', { text: 'hello world', replay: undefined }],
+    ['input.audio.end', {}],
+    [
+      'computer.command.results',
+      {
+        results: [
+          { cmd_id: '0001', ok: true, at: 1.25, error: undefined, observed: { via: 'hid-events' } },
+          { cmd_id: '0002', ok: false, at: 2.5, error: 'Command execution failed' }
+        ]
+      }
+    ],
+    ['computer.input.nack', { scope: 'escape', cmd_ids: [], released: [] }],
+    ['confirm.reply', { confirm_id: '0004', approved: false }],
+    [
+      'client.state',
+      {
+        held: [],
+        frontmost_app: null,
+        pointer: { x: 640, y: 360 },
+        drive_consent: true
+      }
+    ],
+    [
+      'media.frame.meta',
+      {
+        seq: 1,
+        width: 1920,
+        height: 1080,
+        display: 1,
+        scale: 1,
+        changed_rect: [],
+        captured: 0.5
+      }
+    ],
+    ['live.start', { speak: true, provider: undefined }],
+    ['live.stop', {}]
+  ];
+
+  for (const [type, payload] of validSamples) {
+    const serialized = buildEnvelope(type, payload);
+    const parsed = JSON.parse(serialized);
+    assertValidEnvelope(protocolSchema, parsed, type);
+  }
+
+  // Negative schema assertions (prove additionalProperties: false, enum, pattern, required are enforced)
+  assertInvalidEnvelope(
+    protocolSchema,
+    { type: 'input.text.append', data: { text: 'hi', unexpected_extra: true } },
+    'extra property in input.text.append'
+  );
+  assertInvalidEnvelope(
+    protocolSchema,
+    { type: 'session.create', data: { mode: 'drive', modes: ['drive'], owner_proof: 'badhex' } },
+    'invalid owner_proof pattern'
+  );
+  assertInvalidEnvelope(
+    protocolSchema,
+    { type: 'computer.input.nack', data: { scope: 'invalid-scope', cmd_ids: [], released: [] } },
+    'invalid enum scope'
+  );
+  assertInvalidEnvelope(
+    protocolSchema,
+    { type: 'input.audio.end', data: { stray: 1 } },
+    'extra property in Empty'
+  );
+  assertInvalidEnvelope(
+    protocolSchema,
+    { type: 'confirm.reply', data: { confirm_id: 'c1' } },
+    'missing required approved in confirm.reply'
+  );
+
+  // 2. Test >BdI binary header codec for all 3 media kinds (1, 2, 3)
   const pcmSampleCount = 1200; // 50 ms at 24 kHz mono
   const pcmPayload = Buffer.alloc(pcmSampleCount * 2);
   pcmPayload.writeInt16LE(1234, 0);
@@ -71,20 +332,281 @@ function testProtocolHelpers() {
     }
   }
 
-  // Test audio & live envelope schemas
-  assert.deepEqual(JSON.parse(buildEnvelope('input.audio.end', {})), {
-    type: 'input.audio.end',
-    data: {}
+  console.log('[smoke] Pure-Node JSON schema (10 outbound envelopes + negatives) & >BdI codec (kinds 1, 2, 3) passed');
+}
+
+// ---------------------------------------------------------------------------
+// Wire-level FreefallWsClient outbound schema check against a local mock WS
+// ---------------------------------------------------------------------------
+async function testWsClientWireEnvelopes(protocolSchema) {
+  const capturedText = [];
+  const capturedBinary = [];
+  const ownerToken = 'fedcba9876543210'.repeat(4);
+
+  const wss = new WebSocket.WebSocketServer({ host: HOST, port: 0 });
+  await new Promise((resolve) => wss.once('listening', resolve));
+  const port = wss.address().port;
+
+  let serverSocket = null;
+  wss.on('connection', (socket) => {
+    serverSocket = socket;
+    socket.on('message', (raw, isBinary) => {
+      if (isBinary) {
+        capturedBinary.push(decodeMediaFrame(Buffer.from(raw)));
+        return;
+      }
+      const msg = JSON.parse(raw.toString('utf8'));
+      capturedText.push(msg);
+      assertValidEnvelope(protocolSchema, msg, `wire:${msg.type}`);
+
+      if (msg.type === 'session.create') {
+        const proof = crypto
+          .createHmac('sha256', ownerToken)
+          .update(`freefall owner brain\n${msg.data.owner_nonce}`)
+          .digest('hex');
+        socket.send(
+          JSON.stringify({
+            type: 'session.created',
+            id: 'srv_1',
+            session: 's_wire',
+            ts: 0.01,
+            data: {
+              session: 's_wire',
+              brain: 'mock/0.1',
+              provider: 'fake:demo',
+              decider: 'local',
+              stt: 'off',
+              owner_proof: proof
+            }
+          })
+        );
+      }
+    });
   });
-  assert.deepEqual(JSON.parse(buildEnvelope('live.start', { speak: true, provider: undefined })), {
-    type: 'live.start',
-    data: { speak: true }
+
+  const client = new FreefallWsClient({
+    onVerified: () => {},
+    onLabel: () => {},
+    onSay: () => {},
+    onTaskUpdated: () => {},
+    onCommands: () => {},
+    onConfirmRequest: () => {},
+    onLiveState: () => {},
+    onLiveTranscript: () => {},
+    onLiveActivity: () => {},
+    onVoiceOut: () => {},
+    onError: () => {},
+    onClose: () => {},
+    onExecuteCommand: async (cmd) => {
+      if (cmd.cmd_id === 'c_fail') {
+        return { ok: false, error: '   ' }; // verify wsClient fills non-empty error string
+      }
+      return { ok: true, observed: { via: 'hid-events' } };
+    }
   });
-  assert.deepEqual(JSON.parse(buildEnvelope('live.stop', {})), {
-    type: 'live.stop',
-    data: {}
-  });
-  console.log('[smoke] Protocol envelope & >BdI media codec (kinds 1, 2, 3) checks passed');
+
+  try {
+    await client.connect({
+      url: `ws://${HOST}:${port}/v1/session`,
+      ownerToken,
+      mode: 'drive',
+      allowDrive: true,
+      displays: [{ id: 1, width_pt: 1920, height_pt: 1080, scale: 1, origin: [0, 0] }]
+    });
+
+    client.sendScreenFrame({
+      jpeg: TINY_JPEG,
+      width: 1920,
+      height: 1080,
+      displayId: 1,
+      scale: 1,
+      capturedAt: client.now()
+    });
+    client.sendAudioIn(Buffer.alloc(2400));
+    client.sendText('hello wire');
+    client.sendAudioEnd();
+    client.sendLiveStart({ speak: true });
+    client.sendLiveStop();
+    client.sendClientState({ held: [], frontmost_app: null, pointer: { x: 10, y: 20 }, drive_consent: true });
+    client.sendConfirmReply('conf_1', false);
+    client.sendInputNack('escape');
+
+    // Trigger computer.commands -> computer.command.results
+    serverSocket.send(
+      JSON.stringify({
+        type: 'computer.commands',
+        id: 'srv_2',
+        session: 's_wire',
+        ts: 0.2,
+        data: {
+          cmds: [
+            { cmd_id: 'c_ok', line: 'wait 10' },
+            { cmd_id: 'c_fail', line: 'click 1 1' }
+          ]
+        }
+      })
+    );
+
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      if (capturedText.some((m) => m.type === 'computer.command.results')) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    const expectedTypes = [
+      'session.create',
+      'media.frame.meta',
+      'input.text.append',
+      'input.audio.end',
+      'live.start',
+      'live.stop',
+      'client.state',
+      'confirm.reply',
+      'computer.input.nack',
+      'computer.command.results'
+    ];
+    for (const t of expectedTypes) {
+      assert.ok(capturedText.some((m) => m.type === t), `Expected FreefallWsClient to emit ${t}`);
+    }
+
+    const resMsg = capturedText.find((m) => m.type === 'computer.command.results');
+    assert.equal(resMsg.data.results.length, 2);
+    assert.equal(resMsg.data.results[0].ok, true);
+    assert.equal(resMsg.data.results[1].ok, false);
+    assert.ok(
+      typeof resMsg.data.results[1].error === 'string' && resMsg.data.results[1].error.length > 0,
+      'Failed CommandResult must include non-empty error string'
+    );
+
+    assert.equal(capturedBinary.length, 2);
+    assert.equal(capturedBinary[0].kind, MEDIA_KIND_SCREEN_FRAME);
+    assert.equal(capturedBinary[1].kind, MEDIA_KIND_AUDIO_IN);
+    console.log('[smoke] FreefallWsClient wire-level outbound schema & >BdI framing verified');
+  } finally {
+    client.close();
+    await new Promise((resolve) => wss.close(resolve));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// redactSecrets() & LogRingBuffer verification
+// ---------------------------------------------------------------------------
+function testRedactSecrets() {
+  const ownerTok = 'deadbeefcafebabe'.repeat(4);
+  const sample = [
+    'openrouter key sk-or-v1-1234567890abcdef1234',
+    'hf token hf_AbCdEfGhIjKlMnOpQrSt',
+    'gemini key AIzaSyD-1234567890_ABCDEFGHIJKLM',
+    'vercel key vck_1234567890abcdef123456',
+    'auth header Authorization: Bearer mySecretJwtToken123',
+    'url cred http://alice:superpass123@127.0.0.1:11434/v1?api_key=abc123xyz&ok=1',
+    `FREEFALL_OWNER_TOKEN=${ownerTok}`
+  ].join(' | ');
+
+  const redacted = redactSecrets(sample, [ownerTok]);
+  assert.ok(!redacted.includes('sk-or-v1-'), 'sk- token leaked');
+  assert.ok(!redacted.includes('hf_AbCdEf'), 'hf_ token leaked');
+  assert.ok(!redacted.includes('AIzaSyD'), 'AIza token leaked');
+  assert.ok(!redacted.includes('vck_123456'), 'vck_ token leaked');
+  assert.ok(!redacted.includes('mySecretJwtToken123'), 'Bearer token leaked');
+  assert.ok(!redacted.includes('superpass123'), 'URL password leaked');
+  assert.ok(!redacted.includes('abc123xyz'), 'URL query api_key leaked');
+  assert.ok(!redacted.includes(ownerTok), 'FREEFALL_OWNER_TOKEN leaked');
+  assert.ok(redacted.includes('[redacted]'), 'Expected [redacted] marker');
+
+  // Verify harmless Windows paths and model names are NOT corrupted
+  const harmless = 'Spawning C:\\Users\\demo\\freefall.exe --stt whisper:small --port 8765';
+  assert.equal(redactSecrets(harmless, [ownerTok]), harmless);
+
+  const ring = new LogRingBuffer(5);
+  ring.addSecret(ownerTok);
+  ring.push(`line with ${ownerTok}`);
+  assert.ok(!ring.tail(5)[0].includes(ownerTok), 'LogRingBuffer did not redact added secret');
+
+  console.log('[smoke] redactSecrets() & LogRingBuffer verification passed');
+}
+
+// ---------------------------------------------------------------------------
+// WindowsRunner verification: probe, DPI scaling, abort() -> resetAbort()
+// ---------------------------------------------------------------------------
+async function testWindowsRunner() {
+  const runnerLogs = [];
+  const runner = new WindowsRunner((line) => runnerLogs.push(line));
+
+  try {
+    // 1. wait 50 probe()
+    const probeRes = await runner.probe();
+    assert.equal(probeRes.ok, true, `WindowsRunner probe failed: ${probeRes.error}`);
+    assert.equal(probeRes.observed.via, 'hid-events');
+    assert.equal(probeRes.observed.events, 1);
+    assert.equal(runner.isRunning(), true, 'WindowsRunner worker should be running after probe');
+
+    // 2. High-DPI physical pixel execution (1280x720 logical vs 1920x1080 physical @ 150% DPI)
+    const dpiExec = await runner.execute('wait 50', {
+      width: 1280,
+      height: 720,
+      physWidth: 1920,
+      physHeight: 1080,
+      originX: 1920,
+      originY: 0,
+      scale: 1.5,
+      display: 2
+    });
+    assert.equal(dpiExec.ok, true, `WindowsRunner high-DPI wait failed: ${dpiExec.error}`);
+    assert.equal(dpiExec.observed.events, 1);
+
+    // Verify Freefall's Python Mapping + DisplayGeometry at 150% DPI (phys_width != width, scale=1.0)
+    const py = resolvePythonExecutable();
+    const pyCheck = execFileSync(
+      py,
+      [
+        '-B',
+        '-c',
+        [
+          'import json',
+          'from freefall.types import DisplayGeometry, Frame',
+          'from freefall.act.mapping import Mapping',
+          'd = DisplayGeometry(2, 1920.0, 0.0, 1920.0, 1080.0, 1.0)',
+          'f = Frame(b"", 1280, 720, 0.0, changed=True, display=d)',
+          'm = Mapping.for_frame(f)',
+          'gx, gy = m.to_global(639.5, 359.5)',
+          'print(json.dumps({"scale": d.scale, "gx": gx, "gy": gy}))'
+        ].join('; ')
+      ],
+      { encoding: 'utf8', windowsHide: true }
+    ).trim();
+    const mapped = JSON.parse(pyCheck);
+    assert.equal(mapped.scale, 1.0, 'DisplayGeometry scale must be 1.0 for physical pixels');
+    assert.equal(mapped.gx, 2880.0, 'Expected physical X center = 1920 + 960 = 2880.0');
+    assert.equal(mapped.gy, 540.0, 'Expected physical Y center = 540.0');
+
+    // 3. abort() -> resetAbort() recovery
+    runner.abort();
+    assert.equal(runner.isAborted(), true);
+    const abortedRes = await runner.execute('wait 50', {
+      width: 1920,
+      height: 1080,
+      physWidth: 1920,
+      physHeight: 1080,
+      originX: 0,
+      originY: 0,
+      scale: 1,
+      display: 1
+    });
+    assert.equal(abortedRes.ok, false, 'Expected execute() while aborted to return ok: false');
+    assert.match(abortedRes.error || '', /Aborted/i);
+
+    runner.resetAbort();
+    assert.equal(runner.isAborted(), false);
+    const recoveredRes = await runner.probe();
+    assert.equal(recoveredRes.ok, true, `Expected probe() after resetAbort() to succeed: ${recoveredRes.error}`);
+    assert.equal(recoveredRes.observed.events, 1);
+
+    console.log('[smoke] WindowsRunner probe, 150% DPI DisplayGeometry mapping, & abort->resetAbort recovery passed');
+  } finally {
+    await runner.stop();
+    assert.equal(runner.isRunning(), false, 'WindowsRunner worker should stop cleanly');
+  }
 }
 
 // Valid 16x16 JPEG generated by Pillow for dry-run screen frame testing
@@ -93,11 +615,33 @@ const TINY_JPEG = Buffer.from(
   'base64'
 );
 
+function getWindowsStrayPids() {
+  if (process.platform !== 'win32') return [];
+  const out = execSync(
+    'powershell -NoProfile -Command "$ff = @(Get-Process -Name freefall -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id); $py = @(Get-CimInstance Win32_Process -Filter \\"Name = \'python.exe\'\\" | Where-Object { $_.CommandLine -match \'freefall\\.(cli|act\\.windows)\' -or $_.CommandLine -match \'WindowsBackend\' } | Select-Object -ExpandProperty ProcessId); @($ff + $py) -join \',\'"',
+    { encoding: 'utf8' }
+  ).trim();
+  return out ? out.split(',').filter(Boolean) : [];
+}
+
 async function run() {
-  testProtocolHelpers();
+  const protocolSchema = JSON.parse(fs.readFileSync(PROTOCOL_PATH, 'utf8'));
+
+  testProtocolAndSchema(protocolSchema);
+  await testWsClientWireEnvelopes(protocolSchema);
+  testRedactSecrets();
+  await testWindowsRunner();
+
+  // Occupy 127.0.0.1:8765 with a dummy server to verify clean ephemeral fallback port
+  const dummyBlocker = net.createServer();
+  await new Promise((resolve, reject) => {
+    dummyBlocker.once('error', reject);
+    dummyBlocker.listen({ host: HOST, port: PORT, exclusive: true }, resolve);
+  });
 
   const brain = new BrainManager();
   let wsClient = null;
+  let activePort = PORT;
   const events = {
     created: null,
     labels: [],
@@ -108,7 +652,7 @@ async function run() {
   };
 
   try {
-    console.log('[smoke] Starting brain in fake:demo mode...');
+    console.log(`[smoke] Occupying ${HOST}:${PORT} to test fallback ephemeral brain port...`);
     const started = await brain.start({
       host: HOST,
       port: PORT,
@@ -119,9 +663,11 @@ async function run() {
         }
       }
     });
+    activePort = started.port;
+    assert.ok(started.port !== PORT, `Expected fallback ephemeral port !== ${PORT}, got ${started.port}`);
     assert.ok(started.ownerToken && started.ownerToken.length === 64, 'Expected 64-char hex owner token');
     assert.ok(brain.isRunning(), 'Brain process should be running');
-    console.log(`[smoke] Brain started via: ${started.commandLabel}`);
+    console.log(`[smoke] Brain started on fallback port ${started.port} via: ${started.commandLabel}`);
 
     wsClient = new FreefallWsClient({
       onVerified: (info) => {
@@ -145,7 +691,7 @@ async function run() {
     });
 
     const created = await wsClient.connect({
-      url: WS_URL,
+      url: `ws://${HOST}:${activePort}/v1/session`,
       ownerToken: started.ownerToken,
       mode: 'dry-run',
       displays: [{ id: 1, width_pt: 1280, height_pt: 720, scale: 1, origin: [0, 0] }]
@@ -166,7 +712,7 @@ async function run() {
 
     // Dispatch dry-run prompt
     console.log('[smoke] Sending input.text.append ("show me a dry run")...');
-    wsClient.sendText('show me a dry run');
+    assert.equal(wsClient.sendText('show me a dry run'), true);
 
     // Wait up to 15 s for task to finish (or receive say / commands / done task.updated)
     const deadline = Date.now() + 15_000;
@@ -198,23 +744,21 @@ async function run() {
   } finally {
     if (wsClient) wsClient.close();
     await brain.stop();
+    await new Promise((resolve) => dummyBlocker.close(resolve));
   }
 
-  // Verify port closed and no stray freefall.exe remains
+  // Verify port closed and no stray freefall.exe or python.exe worker remains
   await new Promise((r) => setTimeout(r, 500));
-  const stillOpen = await isPortOpen(HOST, PORT);
-  assert.equal(stillOpen, false, `Expected port ${PORT} to be closed after brain.stop()`);
+  const stillOpen = await isPortOpen(HOST, activePort);
+  assert.equal(stillOpen, false, `Expected port ${activePort} to be closed after brain.stop()`);
   assert.equal(brain.isRunning(), false, 'BrainManager should report not running');
 
   if (process.platform === 'win32' && !process.env.FREEFALL_SMOKE_PORT) {
-    const out = execSync(
-      'powershell -NoProfile -Command "@(Get-Process -Name freefall -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id) -join \',\'"',
-      { encoding: 'utf8' }
-    ).trim();
-    assert.equal(out, '', `Expected no stray freefall.exe process, found PIDs: ${out}`);
+    const strayPids = getWindowsStrayPids();
+    assert.equal(strayPids.length, 0, `Expected no stray freefall/python processes, found PIDs: ${strayPids.join(',')}`);
   }
 
-  console.log('[smoke] Brain stopped cleanly, port closed, zero stray processes.');
+  console.log('[smoke] Brain stopped cleanly, fallback port closed, zero stray freefall/python processes.');
   console.log('[smoke] ALL CHECKS PASSED');
 }
 

@@ -9,6 +9,21 @@ class Pcm24kProcessor extends AudioWorkletProcessor {
     this.outChunkSize = 1200; // 50 ms at 24 kHz
     this.outBuffer = new Int16Array(this.outChunkSize);
     this.outOffset = 0;
+
+    this.port.onmessage = (event) => {
+      if (event.data === 'flush') {
+        this.flush();
+      }
+    };
+  }
+
+  flush() {
+    if (this.outOffset > 0) {
+      const trailing = this.outBuffer.slice(0, this.outOffset);
+      this.port.postMessage(trailing.buffer, [trailing.buffer]);
+      this.outOffset = 0;
+    }
+    this.port.postMessage({ type: 'flushed' });
   }
 
   process(inputs) {

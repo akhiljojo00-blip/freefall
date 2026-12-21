@@ -1,5 +1,6 @@
 import { app, safeStorage } from 'electron';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import type {
   ApiKeyName,
@@ -23,7 +24,7 @@ interface StoredSecrets {
 const DEFAULT_CONFIG: StoredConfig = {
   providerPreset: process.env.FREEFALL_DEMO === '0' ? 'gemini' : 'fake:demo',
   providerModel: '',
-  stt: 'parakeet:v3',
+  stt: 'whisper:small',
   freefallBin: '',
   ollamaBaseUrl: 'http://127.0.0.1:11434/v1'
 };
@@ -34,12 +35,122 @@ const KEY_ENV_MAP: Record<ApiKeyName, string> = {
   openai: 'OPENAI_API_KEY'
 };
 
+const API_KEY_NAMES: readonly ApiKeyName[] = ['gemini', 'openrouter', 'openai'];
+
 export const DEFAULT_MODELS: Record<ProviderPreset, string> = {
   'fake:demo': 'fake:demo',
   gemini: 'gemini:gemini-2.5-flash',
   openrouter: 'openrouter:openai/gpt-4o-mini',
   ollama: 'ollama:llama3.2-vision'
 };
+
+function isLoopbackHost(hostname: string): boolean {
+  const name = hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  if (!name) return false;
+  if (name === 'localhost' || name.endsWith('.localhost')) {
+    return true;
+  }
+  if (name === '::1' || name === '::ffff:127.0.0.1' || /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(name)) {
+    return true;
+  }
+  if (net.isIPv4(name)) {
+    return name.startsWith('127.');
+  }
+  return false;
+}
+
+function validateOllamaBaseUrl(rawUrl: string): string {
+  if (rawUrl.length > 512) {
+    throw new Error('Ollama base URL is too long (max 512 characters).');
+  }
+  if (/[\0\r\n]/.test(rawUrl)) {
+    throw new Error('Ollama base URL must not contain control characters.');
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*@/.test(rawUrl)) {
+    throw new Error('Ollama base URL must not contain credentials.');
+  }
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid Ollama base URL.');
+  }
+  if (parsedUrl.username !== '' || parsedUrl.password !== '') {
+    throw new Error('Ollama base URL must not contain credentials.');
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw new Error('Ollama base URL must use http:// or https://.');
+  }
+  if (!parsedUrl.hostname) {
+    throw new Error('Invalid Ollama base URL.');
+  }
+  if (parsedUrl.protocol === 'http:' && !isLoopbackHost(parsedUrl.hostname)) {
+    throw new Error(
+      'Ollama base URL using http:// must target a loopback host (127.0.0.1, localhost, or ::1). Use https:// for remote hosts.'
+    );
+  }
+  return rawUrl;
+}
+
+const KNOWN_PROVIDER_VENDORS = new Set([
+  'fake',
+  'gemini',
+  'google',
+  'openrouter',
+  'openai',
+  'openai-responses',
+  'openai-compatible',
+  'anthropic',
+  'claude',
+  'deepseek',
+  'vercel',
+  'ollama',
+  'lmstudio',
+  'vllm',
+  'chatgpt',
+  'codex',
+  'structured',
+  'jev',
+  'typesafe',
+  'qwen',
+  'qwen-omni'
+]);
+
+function normalizeProviderModel(preset: ProviderPreset, rawModel: string): string {
+  if (preset === 'fake:demo') {
+    return '';
+  }
+  const trimmed = rawModel.trim();
+  if (!trimmed) {
+    return '';
+  }
+  if (trimmed.length > 256) {
+    throw new Error('Model override is too long (max 256 characters).');
+  }
+  if (/[\0\r\n]/.test(trimmed)) {
+    throw new Error('Settings fields must not contain control characters.');
+  }
+  if (trimmed.startsWith('-')) {
+    throw new Error('Provider and STT values must not start with "-".');
+  }
+
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx === -1) {
+    return `${preset}:${trimmed}`;
+  }
+  const vendor = trimmed.slice(0, colonIdx).trim().toLowerCase();
+  const modelPart = trimmed.slice(colonIdx + 1).trim();
+  if (!vendor || !modelPart) {
+    throw new Error('Invalid model identifier format.');
+  }
+  if (vendor === preset) {
+    return `${vendor}:${modelPart}`;
+  }
+  if (KNOWN_PROVIDER_VENDORS.has(vendor)) {
+    throw new Error(`Model "${trimmed}" does not match selected provider "${preset}".`);
+  }
+  return `${preset}:${trimmed}`;
+}
 
 export class SettingsStore {
   private configPath: string;
@@ -81,22 +192,51 @@ export class SettingsStore {
     }
   }
 
+  private decryptStoredKey(name: ApiKeyName): string | null {
+    const envVar = KEY_ENV_MAP[name];
+    const encoded = this.secrets[envVar];
+    if (encoded && this.canEncrypt()) {
+      try {
+        const decrypted = safeStorage.decryptString(Buffer.from(encoded, 'base64')).trim();
+        return decrypted || null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
   private isKeyConfigured(name: ApiKeyName): boolean {
     const envVar = KEY_ENV_MAP[name];
     return Boolean(this.secrets[envVar]) || Boolean(process.env[envVar]?.trim());
   }
 
   private decryptKey(name: ApiKeyName): string | null {
+    const stored = this.decryptStoredKey(name);
+    if (stored) return stored;
     const envVar = KEY_ENV_MAP[name];
-    const encoded = this.secrets[envVar];
-    if (encoded && this.canEncrypt()) {
-      try {
-        return safeStorage.decryptString(Buffer.from(encoded, 'base64'));
-      } catch {
-        return null;
+    return process.env[envVar]?.trim() || null;
+  }
+
+  getAppKeyEnvNames(): string[] {
+    const names: string[] = [];
+    for (const name of API_KEY_NAMES) {
+      if (this.decryptStoredKey(name)) {
+        names.push(KEY_ENV_MAP[name]);
       }
     }
-    return process.env[envVar]?.trim() || null;
+    return names;
+  }
+
+  getConfiguredSecretValues(): string[] {
+    const values: string[] = [];
+    for (const name of API_KEY_NAMES) {
+      const value = this.decryptKey(name);
+      if (value) {
+        values.push(value);
+      }
+    }
+    return values;
   }
 
   getPublicSettings(): PublicSettings {
@@ -115,6 +255,31 @@ export class SettingsStore {
     };
   }
 
+  setStt(stt: string): PublicSettings {
+    if (typeof stt !== 'string') {
+      throw new Error('STT value must be a string.');
+    }
+    const trimmed = stt.trim();
+    if (!trimmed) {
+      throw new Error('STT value must not be empty.');
+    }
+    if (trimmed.length > 128) {
+      throw new Error('STT value is too long (max 128 characters).');
+    }
+    if (trimmed.startsWith('-')) {
+      throw new Error('Provider and STT values must not start with "-".');
+    }
+    if (/[\0\r\n]/.test(trimmed)) {
+      throw new Error('Settings fields must not contain control characters.');
+    }
+    this.config = {
+      ...this.config,
+      stt: trimmed
+    };
+    this.writeJson(this.configPath, this.config);
+    return this.getPublicSettings();
+  }
+
   saveSettings(input: SaveSettingsInput): PublicSettings {
     if (!input || typeof input !== 'object') {
       throw new Error('Invalid settings payload.');
@@ -131,40 +296,52 @@ export class SettingsStore {
     ) {
       throw new Error('Settings fields must be strings.');
     }
-    const providerModel = input.providerModel.trim();
+
     const stt = input.stt.trim() || 'off';
     const freefallBin = input.freefallBin.trim();
-    const ollamaBaseUrl = input.ollamaBaseUrl.trim() || DEFAULT_CONFIG.ollamaBaseUrl;
+    const rawOllamaBaseUrl = input.ollamaBaseUrl.trim() || DEFAULT_CONFIG.ollamaBaseUrl;
 
-    if (providerModel.startsWith('-') || stt.startsWith('-')) {
-      throw new Error('Provider and STT values must not start with "-".');
+    if (stt.length > 128) {
+      throw new Error('STT value is too long (max 128 characters).');
     }
-    if (/[\0\r\n]/.test(freefallBin) || /[\0\r\n]/.test(providerModel) || /[\0\r\n]/.test(stt)) {
+    if (freefallBin.length > 1024) {
+      throw new Error('FREEFALL_BIN path is too long (max 1024 characters).');
+    }
+    if (stt.startsWith('-') || freefallBin.startsWith('-')) {
+      throw new Error('Settings values must not start with "-".');
+    }
+    if (/[\0\r\n]/.test(freefallBin) || /[\0\r\n]/.test(stt)) {
       throw new Error('Settings fields must not contain control characters.');
     }
-    try {
-      const parsedUrl = new URL(ollamaBaseUrl);
-      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-        throw new Error('Ollama base URL must use http:// or https://.');
-      }
-    } catch {
-      throw new Error('Invalid Ollama base URL.');
-    }
+
+    const providerModel = normalizeProviderModel(input.providerPreset, input.providerModel);
+    const ollamaBaseUrl = validateOllamaBaseUrl(rawOllamaBaseUrl);
 
     const apiKeysToStore: Array<[ApiKeyName, string]> = [];
     if (input.apiKeys && typeof input.apiKeys === 'object') {
-      for (const name of ['gemini', 'openrouter', 'openai'] as ApiKeyName[]) {
+      for (const name of API_KEY_NAMES) {
         const val = input.apiKeys[name];
         if (val !== undefined && typeof val !== 'string') {
           throw new Error(`API key for ${name} must be a string.`);
         }
-        if (typeof val === 'string' && val.trim().length > 0) {
-          apiKeysToStore.push([name, val.trim()]);
+        if (typeof val === 'string') {
+          if (/[\0\r\n]/.test(val)) {
+            throw new Error(`API key for ${name} must not contain control characters.`);
+          }
+          const trimmedKey = val.trim();
+          if (trimmedKey.length > 1024) {
+            throw new Error(`API key for ${name} is too long (max 1024 characters).`);
+          }
+          if (trimmedKey.length > 0) {
+            apiKeysToStore.push([name, trimmedKey]);
+          }
         }
       }
     }
     if (apiKeysToStore.length > 0 && !this.canEncrypt()) {
-      throw new Error('OS encryption (safeStorage) is unavailable; refusing to store API keys in plaintext.');
+      throw new Error(
+        'OS encryption (safeStorage) is unavailable; refusing to store API keys in plaintext.'
+      );
     }
 
     const nextConfig: StoredConfig = {
@@ -207,7 +384,17 @@ export class SettingsStore {
   } {
     const preset = this.config.providerPreset;
     const demoMode = preset === 'fake:demo';
-    const provider = this.config.providerModel.trim() || DEFAULT_MODELS[preset];
+    let provider = DEFAULT_MODELS[preset];
+    if (!demoMode) {
+      try {
+        const normalized = normalizeProviderModel(preset, this.config.providerModel);
+        if (normalized) {
+          provider = normalized;
+        }
+      } catch {
+        provider = DEFAULT_MODELS[preset];
+      }
+    }
     const decider = 'local';
     const sttRaw = this.config.stt.trim();
     const stt =
@@ -218,12 +405,14 @@ export class SettingsStore {
           : sttRaw;
 
     const extraEnv: Record<string, string> = {};
-    for (const name of ['gemini', 'openrouter', 'openai'] as ApiKeyName[]) {
+    for (const name of API_KEY_NAMES) {
       const value = this.decryptKey(name);
       if (value) {
         extraEnv[KEY_ENV_MAP[name]] = value;
       }
     }
+    extraEnv.FREEFALL_APP_KEYS = this.getAppKeyEnvNames().join(',');
+
     if (preset === 'ollama' && this.config.ollamaBaseUrl.trim()) {
       extraEnv.FREEFALL_OLLAMA_BASE_URL = this.config.ollamaBaseUrl.trim();
     }

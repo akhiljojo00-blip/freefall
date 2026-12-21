@@ -24,6 +24,7 @@ import {
   MEDIA_KIND_SCREEN_FRAME,
   MEDIA_KIND_VOICE_OUT,
   ProtocolMode,
+  SafetyEventData,
   SayData,
   SessionCreatedData,
   SessionCreatePayload,
@@ -37,6 +38,10 @@ export interface BrainEventCallbacks {
   onSay: (data: SayData) => void;
   onTaskUpdated: (data: TaskUpdatedData) => void;
   onCommands: (data: CommandsData) => void;
+  onSafetyEvent?: (
+    type: 'computer.safety.started' | 'computer.safety.finished',
+    data: SafetyEventData
+  ) => void;
   onConfirmRequest: (data: ConfirmRequestData) => void;
   onLiveState: (data: LiveStateData) => void;
   onLiveTranscript: (data: LiveTranscriptData) => void;
@@ -53,6 +58,14 @@ export interface BrainEventCallbacks {
 
 const OWNER_APP_ROLE = 'freefall owner app\n';
 const OWNER_BRAIN_ROLE = 'freefall owner brain\n';
+const SESSION_CREATED_TIMEOUT_MS = 10_000;
+const PENDING_TEXT_TTL_MS = 30_000;
+const MAX_PENDING_TEXTS = 10;
+
+interface QueuedTextIntent {
+  payload: InputTextAppendPayload;
+  enqueuedAt: number;
+}
 
 function hmacHex(token: string, role: string, nonce: string): string {
   return crypto.createHmac('sha256', token).update(role + nonce).digest('hex');
@@ -75,6 +88,8 @@ export class FreefallWsClient {
   private expectedBrainProof: string | null = null;
   private mode: ProtocolMode = 'dry-run';
   private callbacks: BrainEventCallbacks;
+  private handshakeTimer: NodeJS.Timeout | null = null;
+  private pendingTexts: QueuedTextIntent[] = [];
 
   constructor(callbacks: BrainEventCallbacks) {
     this.callbacks = callbacks;
@@ -90,6 +105,39 @@ export class FreefallWsClient {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN && this.verified;
   }
 
+  getConnectionPhase(): 'closed' | 'connecting' | 'open' {
+    if (this.isOpen()) return 'open';
+    if (
+      this.ws !== null &&
+      (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN)
+    ) {
+      return 'connecting';
+    }
+    return 'closed';
+  }
+
+  clearPendingTexts(): void {
+    this.pendingTexts = [];
+  }
+
+  private clearHandshakeTimer(): void {
+    if (this.handshakeTimer) {
+      clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = null;
+    }
+  }
+
+  private flushPendingTexts(): void {
+    if (!this.isOpen() || !this.ws || this.pendingTexts.length === 0) return;
+    const now = Date.now();
+    const batch = this.pendingTexts.splice(0, this.pendingTexts.length);
+    for (const item of batch) {
+      if (now - item.enqueuedAt <= PENDING_TEXT_TTL_MS && this.isOpen() && this.ws) {
+        this.ws.send(buildEnvelope('input.text.append', item.payload));
+      }
+    }
+  }
+
   connect(options: {
     url: string;
     ownerToken: string | null;
@@ -97,7 +145,7 @@ export class FreefallWsClient {
     allowDrive?: boolean;
     displays: DisplayInfo[];
   }): Promise<SessionCreatedData> {
-    this.close();
+    this.close({ preserveQueue: true });
     this.verified = false;
     this.startMs = performance.now();
     this.mediaSeq = 0;
@@ -111,17 +159,30 @@ export class FreefallWsClient {
 
       // Do NOT send an Origin header so the brain's origins=[None] check accepts us.
       const ws = new WebSocket(options.url, {
-        handshakeTimeout: 10_000,
+        handshakeTimeout: SESSION_CREATED_TIMEOUT_MS,
         perMessageDeflate: false
       });
       this.ws = ws;
 
       const failOnce = (err: Error) => {
+        this.clearHandshakeTimer();
         if (!settled) {
           settled = true;
           reject(err);
         }
       };
+
+      this.handshakeTimer = setTimeout(() => {
+        if (!settled && !this.verified) {
+          this.callbacks.onLog?.('Timed out waiting for session.created handshake (10 s).');
+          failOnce(new Error('Timed out waiting for session.created handshake (10 s).'));
+          try {
+            ws.close(1008, 'session.created timeout');
+          } catch {
+            // ignore
+          }
+        }
+      }, SESSION_CREATED_TIMEOUT_MS);
 
       ws.on('open', () => {
         const modes: ProtocolMode[] = allowDrive
@@ -199,7 +260,9 @@ export class FreefallWsClient {
           }
           this.verified = true;
           this.expectedBrainProof = null;
+          this.clearHandshakeTimer();
           this.callbacks.onVerified(created);
+          this.flushPendingTexts();
           if (!settled) {
             settled = true;
             resolve(created);
@@ -247,6 +310,10 @@ export class FreefallWsClient {
         void this.handleCommands(cmdData.cmds || []);
         break;
       }
+      case 'computer.safety.started':
+      case 'computer.safety.finished':
+        this.callbacks.onSafetyEvent?.(type, data as unknown as SafetyEventData);
+        break;
       case 'confirm.request':
         this.callbacks.onConfirmRequest(data as unknown as ConfirmRequestData);
         break;
@@ -260,6 +327,7 @@ export class FreefallWsClient {
         this.callbacks.onLiveActivity(data as unknown as LiveActivityData);
         break;
       case 'error':
+        this.clearPendingTexts();
         this.callbacks.onError(data as unknown as ErrorData);
         break;
       default:
@@ -272,13 +340,28 @@ export class FreefallWsClient {
     const results: CommandResultPayload[] = [];
     for (const cmd of cmds) {
       if (this.mode === 'drive' && this.callbacks.onExecuteCommand) {
-        const res = await this.callbacks.onExecuteCommand(cmd, this.mode);
+        let res: { ok: boolean; error?: string; observed?: Record<string, unknown> };
+        try {
+          res = await this.callbacks.onExecuteCommand(cmd, this.mode);
+        } catch (err) {
+          res = {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err)
+          };
+        }
         const entry: CommandResultPayload = {
           cmd_id: cmd.cmd_id,
           ok: res.ok,
           at: this.now()
         };
-        if (res.error) entry.error = res.error;
+        if (!res.ok) {
+          entry.error =
+            typeof res.error === 'string' && res.error.trim().length > 0
+              ? res.error.trim()
+              : 'Command execution failed';
+        } else if (res.error) {
+          entry.error = res.error;
+        }
         if (res.observed) entry.observed = res.observed;
         results.push(entry);
         if (!res.ok) break;
@@ -308,12 +391,23 @@ export class FreefallWsClient {
     this.ws.send(buildEnvelope(type, data));
   }
 
-  sendText(text: string, options?: { replay?: boolean }): void {
+  sendText(text: string, options?: { replay?: boolean }): boolean {
+    if (!text.trim()) return false;
     const payload: InputTextAppendPayload = { text };
     if (options?.replay === true) {
       payload.replay = true;
     }
-    this.sendJson('input.text.append', payload);
+    if (this.isOpen() && this.ws) {
+      this.ws.send(buildEnvelope('input.text.append', payload));
+      return true;
+    }
+    const now = Date.now();
+    this.pendingTexts = this.pendingTexts.filter((item) => now - item.enqueuedAt <= PENDING_TEXT_TTL_MS);
+    if (this.pendingTexts.length >= MAX_PENDING_TEXTS) {
+      this.pendingTexts.shift();
+    }
+    this.pendingTexts.push({ payload, enqueuedAt: now });
+    return true;
   }
 
   sendAudioIn(pcm16: Buffer): void {
@@ -386,7 +480,11 @@ export class FreefallWsClient {
     this.sendJson('media.frame.meta', meta);
   }
 
-  close(): void {
+  close(options?: { preserveQueue?: boolean }): void {
+    this.clearHandshakeTimer();
+    if (!options?.preserveQueue) {
+      this.clearPendingTexts();
+    }
     const ws = this.ws;
     this.ws = null;
     this.verified = false;

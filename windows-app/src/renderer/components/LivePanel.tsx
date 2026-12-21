@@ -2,13 +2,21 @@ import type { LiveStatus } from '../../shared/ipcTypes';
 
 interface LivePanelProps {
   live: LiveStatus;
+  micLevel: number;
   disabled: boolean;
   onStart: (speak: boolean) => void;
   onStop: () => void;
   onToggleSpeak: (speak: boolean) => void;
 }
 
-export function LivePanel({ live, disabled, onStart, onStop, onToggleSpeak }: LivePanelProps) {
+export function LivePanel({
+  live,
+  micLevel,
+  disabled,
+  onStart,
+  onStop,
+  onToggleSpeak
+}: LivePanelProps) {
   const toggleLive = () => {
     if (live.on) {
       onStop();
@@ -17,20 +25,34 @@ export function LivePanel({ live, disabled, onStart, onStop, onToggleSpeak }: Li
     }
   };
 
+  const pulseSpread = live.on ? Math.round(2 + micLevel * 6) : 0;
+  const pulseAlpha = live.on ? (0.2 + micLevel * 0.45).toFixed(2) : '0';
+
+  const subtitle = live.on
+    ? live.userSpeaking
+      ? 'Listening…'
+      : live.agentSpeaking
+        ? 'Speaking…'
+        : live.provider
+          ? `Connected to ${live.provider}`
+          : 'Listening and watching'
+    : 'Talk while it watches and plans';
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       <div className="live-row">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-          <span className={`status-dot${live.on ? ' working' : ''}`} />
+          <span
+            className={`status-dot${live.on ? (live.userSpeaking || micLevel > 0.04 ? ' listening' : ' working') : ''}`}
+            style={
+              live.on
+                ? { boxShadow: `0 0 0 ${pulseSpread}px rgba(255, 114, 70, ${pulseAlpha})` }
+                : undefined
+            }
+          />
           <div className="live-copy">
             <span className="live-title">Live</span>
-            <span className="live-sub">
-              {live.on
-                ? live.provider
-                  ? `Connected to ${live.provider}`
-                  : 'Listening and watching'
-                : 'Talk while it watches and plans'}
-            </span>
+            <span className="live-sub">{subtitle}</span>
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

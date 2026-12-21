@@ -3,28 +3,52 @@ import { FormEvent, useState } from 'react';
 interface AskBarProps {
   disabled: boolean;
   listening: boolean;
+  transcribing?: boolean;
+  transcribingSec?: number;
   micLevel: number;
-  onSubmit: (text: string) => void;
+  onSubmit: (text: string) => Promise<boolean>;
   onToggleMic: () => void;
 }
 
-export function AskBar({ disabled, listening, micLevel, onSubmit, onToggleMic }: AskBarProps) {
+export function AskBar({
+  disabled,
+  listening,
+  transcribing = false,
+  transcribingSec = 0,
+  micLevel,
+  onSubmit,
+  onToggleMic
+}: AskBarProps) {
   const [draft, setDraft] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (event: FormEvent) => {
+  const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = draft.trim();
-    if (!trimmed || disabled) return;
-    onSubmit(trimmed);
-    setDraft('');
+    if (!trimmed || disabled || submitting) return;
+    setSubmitting(true);
+    try {
+      const ok = await onSubmit(trimmed);
+      if (ok) {
+        setDraft('');
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const ringSpread = listening ? Math.round(2 + micLevel * 8) : 0;
   const ringAlpha = listening ? (0.2 + micLevel * 0.4).toFixed(2) : '0';
 
+  const placeholder = listening
+    ? 'Listening… press to finish'
+    : transcribing
+      ? `Transcribing… (${transcribingSec}s)`
+      : 'Ask Freefall to do something';
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      <form className="ask-field" onSubmit={handleSubmit}>
+      <form className="ask-field" onSubmit={(e) => void handleSubmit(e)}>
         <button
           type="button"
           className={`mic-circle${listening ? ' recording' : ''}`}
@@ -51,13 +75,13 @@ export function AskBar({ disabled, listening, micLevel, onSubmit, onToggleMic }:
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={listening ? 'Listening… press to finish' : 'Ask Freefall to do something'}
-          disabled={disabled || listening}
+          placeholder={placeholder}
+          disabled={disabled || listening || submitting}
           aria-label="Ask Freefall"
         />
         {draft.trim() && !listening && (
-          <button type="submit" className="run-btn" disabled={disabled}>
-            Run
+          <button type="submit" className="run-btn" disabled={disabled || submitting}>
+            {submitting ? 'Sending…' : 'Run'}
           </button>
         )}
       </form>
