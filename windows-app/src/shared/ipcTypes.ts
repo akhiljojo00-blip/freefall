@@ -31,6 +31,23 @@ export interface SpeechModelProgressEvent {
   message?: string;
 }
 
+export interface FocusContext {
+  windowTitle: string | null;
+  controlName: string | null;
+  controlType: string | null;
+  at: number;
+}
+
+export interface OverlayActionEvent {
+  kind: 'click' | 'double' | 'right' | 'move' | 'drag' | 'type' | 'key' | 'point' | 'caption' | 'clear';
+  x?: number;
+  y?: number;
+  toX?: number;
+  toY?: number;
+  label?: string;
+  speed?: ActionSpeed;
+}
+
 export interface PublicSettings {
   providerPreset: ProviderPreset;
   providerModel: string;
@@ -40,6 +57,8 @@ export interface PublicSettings {
   captureScope: CaptureScope;
   captureQuality: CaptureQuality;
   actionSpeed: ActionSpeed;
+  showOverlay: boolean;
+  customInstructions: string;
   freefallBin: string;
   ollamaBaseUrl: string;
   autoApproveSafeKeys: boolean;
@@ -56,6 +75,8 @@ export interface SaveSettingsInput {
   captureScope?: CaptureScope;
   captureQuality?: CaptureQuality;
   actionSpeed?: ActionSpeed;
+  showOverlay?: boolean;
+  customInstructions?: string;
   freefallBin: string;
   ollamaBaseUrl: string;
   autoApproveSafeKeys?: boolean;
@@ -96,6 +117,7 @@ export interface DiagnosticsInfo {
   stt: string | null;
   sttStatus: SpeechModelInstallState | 'cloud' | 'off';
   platform: string;
+  focusContext: FocusContext | null;
 }
 
 export interface SelfTestCheck {
@@ -192,6 +214,9 @@ export interface AppSnapshot {
   pendingConfirm: PendingConfirm | null;
   live: LiveStatus;
   lastError: AppErrorBanner | null;
+  pausedByUser: boolean;
+  pauseReason: string | null;
+  focusContext: FocusContext | null;
   pttNotice: string | null;
   diagnostics: DiagnosticsInfo;
   logsTail: string[];
@@ -206,6 +231,7 @@ export interface FreefallAPI {
   replyConfirm(confirmId: string, approved: boolean, scope?: ConfirmScope): Promise<void>;
   dismissAnswer(): Promise<void>;
   dismissError(): Promise<void>;
+  dismissPausedBanner(): Promise<void>;
   copyText(text: string): Promise<void>;
   toggleAlwaysOnTop(): Promise<boolean>;
   reconnect(): Promise<void>;
@@ -242,6 +268,7 @@ export interface FreefallAPI {
   removeSpeechModel(model: LocalSpeechModelId): Promise<{ ok: boolean; error?: string }>;
   cancelSpeechModelInstall(): Promise<void>;
   onSpeechModelProgress(listener: (ev: SpeechModelProgressEvent) => void): () => void;
+  onOverlayAction(listener: (action: OverlayActionEvent) => void): () => void;
 }
 
 declare global {

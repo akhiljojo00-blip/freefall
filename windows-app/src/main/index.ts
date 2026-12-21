@@ -34,6 +34,7 @@ import {
 import { BrainManager } from './brainManager';
 import { classifyProviderError } from './errorClassifier';
 import { LogRingBuffer, redactSecrets } from './logRedactor';
+import { OverlayWindowManager } from './overlayWindow';
 import type { DisplayInfo } from './protocol';
 import { ScreenCaptureService } from './screenCapture';
 import { SettingsStore } from './settingsStore';
@@ -79,6 +80,7 @@ let lastExpandedBounds: { x: number; y: number } | null = null;
 const logBuffer = new LogRingBuffer(200);
 const brain = new BrainManager();
 const speechModels = new SpeechModelManager();
+const overlay = new OverlayWindowManager((line) => appendLog(line));
 let settingsStore: SettingsStore | null = null;
 let lastFrameSize = { width: 1920, height: 1080 };
 let lastCapturedDisplayId: number | null = null;
@@ -133,7 +135,8 @@ function initialDiagnostics(): DiagnosticsInfo {
     decider: null,
     stt: null,
     sttStatus: 'off',
-    platform: process.platform
+    platform: process.platform,
+    focusContext: null
   };
 }
 
@@ -159,6 +162,9 @@ const state: AppSnapshot = {
   pendingConfirm: null,
   live: initialLiveStatus(),
   lastError: null,
+  pausedByUser: false,
+  pauseReason: null,
+  focusContext: null,
   pttNotice: null,
   diagnostics: initialDiagnostics(),
   logsTail: []
@@ -252,8 +258,25 @@ function syncDiagnostics(): void {
     decider: state.brainInfo?.decider ?? resolved?.decider ?? null,
     stt: sttSpec,
     sttStatus,
-    platform: process.platform
+    platform: process.platform,
+    focusContext: state.focusContext
   };
+}
+
+function refreshFocusContext(): void {
+  if (process.platform !== 'win32') return;
+  const binOverride = settingsStore?.getPublicSettings().freefallBin || undefined;
+  void windowsRunner
+    .getFocus(binOverride)
+    .then((ctx) => {
+      if (ctx) {
+        state.focusContext = ctx;
+        pushSnapshot();
+      }
+    })
+    .catch(() => {
+      // ignore focus probe errors
+    });
 }
 
 function clearReconnectTimer(): void {
@@ -336,7 +359,10 @@ const wsClient = new FreefallWsClient({
         clearTaskConfirmApproval();
       }
       state.currentTask = updated;
+      state.pausedByUser = false;
+      state.pauseReason = null;
       capture.start();
+      refreshFocusContext();
     } else {
       if (state.currentTask && state.currentTask.taskId === data.task_id) {
         state.currentTask = null;
@@ -349,6 +375,7 @@ const wsClient = new FreefallWsClient({
         updated,
         ...state.recentTasks.filter((t) => t.taskId !== data.task_id)
       ].slice(0, 20);
+      overlay.clearAndHide();
       if (!state.live.on) {
         capture.stop();
       }
@@ -386,6 +413,7 @@ const wsClient = new FreefallWsClient({
     if (lines.length > 0) {
       state.plannedLines = [...state.plannedLines, ...lines].slice(-10);
       const isDrive = state.mode === 'drive' && !state.demoMode;
+      const actionSpeed = settingsStore?.getPublicSettings().actionSpeed ?? 'balanced';
       for (const cmd of cmds) {
         upsertCommandStep({
           cmdId: cmd.cmd_id,
@@ -394,6 +422,9 @@ const wsClient = new FreefallWsClient({
           via: isDrive ? 'hid-events' : state.mode === 'guide' ? 'noop' : 'dry-run',
           at: Date.now()
         });
+        if (state.mode === 'guide' || !isDrive) {
+          overlay.showFromCommandLine(cmd.line, lastFrameSize.width, lastFrameSize.height, actionSpeed);
+        }
       }
       pushSnapshot();
     }
@@ -421,6 +452,7 @@ const wsClient = new FreefallWsClient({
     }
 
     clearConfirmTimer();
+    refreshFocusContext();
     const countdownS =
       Number.isFinite(data.countdown_s) && data.countdown_s > 0
         ? data.countdown_s
@@ -527,6 +559,8 @@ const wsClient = new FreefallWsClient({
       via: 'hid-events',
       at: Date.now()
     });
+    const overlaySpeed = settingsStore?.getPublicSettings().actionSpeed ?? 'balanced';
+    overlay.showFromCommandLine(cmd.line, lastFrameSize.width, lastFrameSize.height, overlaySpeed);
     pushSnapshot();
 
     const openHandled = tryHandleOpenCommand(cmd.line);
@@ -841,6 +875,11 @@ function resolveConfirm(confirmId: string, approved: boolean, scope: ConfirmScop
     allowConfirmForTaskId = state.currentTask.taskId;
     appendLog(`[confirm] task-scoped approval enabled for task ${String(state.currentTask.taskId)}`);
   }
+  if (!approved) {
+    overlay.clearAndHide();
+    state.pausedByUser = true;
+    state.pauseReason = 'Action denied — you have control.';
+  }
   wsClient.sendConfirmReply(confirmId, approved);
   pushSnapshot();
 }
@@ -964,6 +1003,8 @@ async function startAndConnect(): Promise<{ ok: boolean; error?: string }> {
           captureScope: 'screen' as const,
           captureQuality: 'balanced' as const,
           actionSpeed: 'balanced' as const,
+          showOverlay: true,
+          customInstructions: '',
           binOverride: undefined,
           extraEnv: {}
         };
@@ -971,6 +1012,7 @@ async function startAndConnect(): Promise<{ ok: boolean; error?: string }> {
       scope: resolvedCfg.captureScope,
       quality: resolvedCfg.captureQuality
     });
+    overlay.setEnabled(resolvedCfg.showOverlay);
     syncLogSecrets();
     state.demoMode = resolvedCfg.demoMode;
     if (state.demoMode && state.mode === 'drive') {
@@ -1065,17 +1107,20 @@ async function startAndConnect(): Promise<{ ok: boolean; error?: string }> {
   }
 }
 
-function stopActiveTask(): void {
+function stopActiveTask(reason = 'Stopped by user — you have control.'): void {
   clearReconnectTimer();
   reconnectAttempt = 0;
   windowsRunner.abort();
   clearTranscribing();
   clearTaskConfirmApproval();
+  overlay.clearAndHide();
   capture.stop();
   clearRendererAudio();
   clearPendingConfirm(true);
   wsClient.clearPendingTexts();
   state.listening = false;
+  state.pausedByUser = true;
+  state.pauseReason = reason;
   if (wsClient.isOpen()) {
     wsClient.sendInputNack('escape');
     if (state.live.on) {
@@ -1506,13 +1551,21 @@ function registerIpc(): void {
         options !== null &&
         (options as { replay?: unknown }).replay === true;
 
+      const customInst = settingsStore?.getPublicSettings().customInstructions?.trim() ?? '';
+      const outgoingText =
+        customInst && !replay
+          ? `${trimmed}\n\n[User preferences: ${customInst}]`
+          : trimmed;
+
       if (wsClient.isOpen()) {
         windowsRunner.resetAbort();
         state.plannedLines = [];
         state.commandSteps = [];
         state.lastError = null;
+        state.pausedByUser = false;
+        state.pauseReason = null;
         capture.start();
-        const sent = wsClient.sendText(trimmed, replay ? { replay: true } : undefined);
+        const sent = wsClient.sendText(outgoingText, replay ? { replay: true } : undefined);
         pushSnapshot();
         return sent;
       }
@@ -1526,7 +1579,9 @@ function registerIpc(): void {
         state.plannedLines = [];
         state.commandSteps = [];
         state.lastError = null;
-        const queued = wsClient.sendText(trimmed, replay ? { replay: true } : undefined);
+        state.pausedByUser = false;
+        state.pauseReason = null;
+        const queued = wsClient.sendText(outgoingText, replay ? { replay: true } : undefined);
         pushSnapshot();
         return queued;
       }
@@ -1568,6 +1623,12 @@ function registerIpc(): void {
 
   ipcMain.handle('freefall:dismiss-error', () => {
     state.lastError = null;
+    pushSnapshot();
+  });
+
+  ipcMain.handle('freefall:dismiss-paused-banner', () => {
+    state.pausedByUser = false;
+    state.pauseReason = null;
     pushSnapshot();
   });
 
@@ -1855,6 +1916,7 @@ function shutdown(): Promise<void> {
     clearTranscribing();
     speechModels.cancel();
     capture.stop();
+    overlay.destroy();
     clearRendererAudio();
     clearPendingConfirm(true);
     globalShortcut.unregisterAll();

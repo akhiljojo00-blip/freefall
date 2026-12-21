@@ -14,6 +14,10 @@ const { WindowsRunner, ACTION_SPEED_DELAY_MS } = require('../dist/main/windowsRu
 const { redactSecrets, LogRingBuffer } = require('../dist/main/logRedactor');
 const { classifyProviderError } = require('../dist/main/errorClassifier');
 const {
+  mapFramePointToOverlay,
+  parseOverlayActionFromLine
+} = require('../dist/main/overlayWindow');
+const {
   CAPTURE_QUALITY_PRESETS,
   frameSignature,
   shouldSendFrame
@@ -608,7 +612,25 @@ async function testWindowsRunner() {
     assert.equal(recoveredRes.ok, true, `Expected probe() after resetAbort() to succeed: ${recoveredRes.error}`);
     assert.equal(recoveredRes.observed.events, 1);
 
-    console.log('[smoke] WindowsRunner probe, 150% DPI DisplayGeometry mapping, & abort->resetAbort recovery passed');
+    // 4. UIA getFocus() graceful probe (never throws even if uiautomation is absent)
+    const focusRes = await runner.getFocus();
+    if (focusRes !== null) {
+      assert.equal(typeof focusRes.at, 'number');
+      assert.ok(
+        focusRes.windowTitle === null || typeof focusRes.windowTitle === 'string',
+        'windowTitle must be string or null'
+      );
+      assert.ok(
+        focusRes.controlName === null || typeof focusRes.controlName === 'string',
+        'controlName must be string or null'
+      );
+      assert.ok(
+        focusRes.controlType === null || typeof focusRes.controlType === 'string',
+        'controlType must be string or null'
+      );
+    }
+
+    console.log('[smoke] WindowsRunner probe, 150% DPI DisplayGeometry mapping, UIA getFocus(), & abort->resetAbort recovery passed');
   } finally {
     await runner.stop();
     assert.equal(runner.isRunning(), false, 'WindowsRunner worker should stop cleanly');
@@ -679,6 +701,63 @@ async function run() {
     })
   );
   console.log('[smoke] Phase 1 frame dedupe, presets, 402/429/401 classifier, & --stt-language checks passed');
+
+  // Phase 2: Overlay coordinate/DPI mapping, command parser, built assets, and settings contract
+  const overlayPt = mapFramePointToOverlay(640, 360, {
+    frameWidth: 1280,
+    frameHeight: 720,
+    displayWidth: 1920,
+    displayHeight: 1080,
+    originX: 0,
+    originY: 0
+  });
+  assert.deepEqual(overlayPt, { x: 960, y: 540 }, 'Expected center point to map cleanly to 1920x1080 overlay');
+
+  const clampedPt = mapFramePointToOverlay(-50, 9999, {
+    frameWidth: 1280,
+    frameHeight: 720,
+    displayWidth: 1920,
+    displayHeight: 1080,
+    originX: 0,
+    originY: 0
+  });
+  assert.deepEqual(clampedPt, { x: 0, y: 1080 }, 'Out-of-bounds points must clamp to display bounds');
+
+  const parsedClick = parseOverlayActionFromLine(
+    'click 640 360 "Submit"',
+    { frameWidth: 1280, frameHeight: 720, displayWidth: 1920, displayHeight: 1080, originX: 0, originY: 0 },
+    'watch'
+  );
+  assert.equal(parsedClick?.kind, 'click');
+  assert.equal(parsedClick?.x, 960);
+  assert.equal(parsedClick?.y, 540);
+  assert.equal(parsedClick?.label, 'Submit');
+  assert.equal(parsedClick?.speed, 'watch');
+
+  const parsedDrag = parseOverlayActionFromLine(
+    'drag 0 0 1280 720',
+    { frameWidth: 1280, frameHeight: 720, displayWidth: 1920, displayHeight: 1080, originX: 0, originY: 0 },
+    'fast'
+  );
+  assert.equal(parsedDrag?.kind, 'drag');
+  assert.equal(parsedDrag?.toX, 1920);
+  assert.equal(parsedDrag?.toY, 1080);
+
+  const parsedType = parseOverlayActionFromLine(
+    'type "hello world"',
+    { frameWidth: 1280, frameHeight: 720, displayWidth: 1920, displayHeight: 1080, originX: 0, originY: 0 }
+  );
+  assert.equal(parsedType?.kind, 'type');
+  assert.match(parsedType?.label || '', /hello world/);
+
+  const overlayHtmlPath = path.resolve(__dirname, '..', 'dist', 'renderer', 'overlay.html');
+  const pcmWorkletPath = path.resolve(__dirname, '..', 'dist', 'renderer', 'pcm-processor.js');
+  assert.ok(fs.existsSync(overlayHtmlPath), 'Expected dist/renderer/overlay.html to exist');
+  assert.ok(fs.existsSync(pcmWorkletPath), 'Expected dist/renderer/pcm-processor.js to exist');
+  const overlayHtmlContent = fs.readFileSync(overlayHtmlPath, 'utf8');
+  assert.match(overlayHtmlContent, /connect-src 'none'/, 'overlay.html must enforce strict CSP connect-src none');
+
+  console.log('[smoke] Phase 2 overlay DPI mapping, parser, built assets & CSP checks passed');
 
   const preExistingPids = new Set(process.platform === 'win32' ? getWindowsStrayPids() : []);
 

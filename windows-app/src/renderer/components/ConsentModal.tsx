@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ConfirmScope, PendingConfirm } from '../../shared/ipcTypes';
+import type { ConfirmScope, FocusContext, PendingConfirm } from '../../shared/ipcTypes';
 
 interface ConsentModalProps {
   confirm: PendingConfirm;
+  focusContext?: FocusContext | null;
   onReply: (confirmId: string, approved: boolean, scope?: ConfirmScope) => void;
 }
 
-export function ConsentModal({ confirm, onReply }: ConsentModalProps) {
+export function ConsentModal({ confirm, focusContext, onReply }: ConsentModalProps) {
   const [remaining, setRemaining] = useState(() =>
     Math.max(0, Math.ceil(confirm.countdownS - (Date.now() - confirm.receivedAt) / 1000))
   );
@@ -80,6 +81,14 @@ export function ConsentModal({ confirm, onReply }: ConsentModalProps) {
           </span>
         </div>
         <div className="card-text">{confirm.summary}</div>
+        {focusContext && (focusContext.windowTitle || focusContext.controlName) && (
+          <div style={{ fontSize: 11, color: 'var(--ink-2)' }}>
+            Active target:{' '}
+            {[focusContext.windowTitle, focusContext.controlName, focusContext.controlType]
+              .filter(Boolean)
+              .join(' · ')}
+          </div>
+        )}
         <div className="countdown-track" aria-hidden="true">
           <div className="countdown-fill" style={{ width: `${pct}%` }} />
         </div>

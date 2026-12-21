@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import type { ActiveTask, CommandStep } from '../../shared/ipcTypes';
+import type { ActiveTask, CommandStep, FocusContext } from '../../shared/ipcTypes';
 
 interface NowTaskCardProps {
   task: ActiveTask;
   plannedLines: string[];
   commandSteps: CommandStep[];
+  focusContext?: FocusContext | null;
   onStop: () => void;
 }
 
@@ -26,7 +27,13 @@ export function stepStatusLabel(step: CommandStep): string {
   }
 }
 
-export function NowTaskCard({ task, plannedLines, commandSteps, onStop }: NowTaskCardProps) {
+export function NowTaskCard({
+  task,
+  plannedLines,
+  commandSteps,
+  focusContext,
+  onStop
+}: NowTaskCardProps) {
   const [elapsed, setElapsed] = useState(() => formatElapsed(Date.now() - task.startedAt));
 
   useEffect(() => {
@@ -64,6 +71,25 @@ export function NowTaskCard({ task, plannedLines, commandSteps, onStop }: NowTas
             Stop
           </button>
         </div>
+        {focusContext && (focusContext.windowTitle || focusContext.controlName) && (
+          <div
+            style={{
+              fontSize: 11,
+              color: 'var(--ink-2)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap'
+            }}
+            title={[focusContext.windowTitle, focusContext.controlName, focusContext.controlType]
+              .filter(Boolean)
+              .join(' · ')}
+          >
+            Focus:{' '}
+            {[focusContext.windowTitle, focusContext.controlName]
+              .filter(Boolean)
+              .join(' — ')}
+          </div>
+        )}
         {hasTimeline && (
           <div className="timeline">
             {task.notes.map((note, idx) => (

@@ -122,6 +122,8 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
   const [captureScope, setCaptureScope] = useState<CaptureScope>('screen');
   const [captureQuality, setCaptureQuality] = useState<CaptureQuality>('balanced');
   const [actionSpeed, setActionSpeed] = useState<ActionSpeed>('balanced');
+  const [showOverlay, setShowOverlay] = useState(true);
+  const [customInstructions, setCustomInstructions] = useState('');
   const [freefallBin, setFreefallBin] = useState('');
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState('http://127.0.0.1:11434/v1');
   const [autoApproveSafeKeys, setAutoApproveSafeKeys] = useState(false);
@@ -147,6 +149,8 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
     setCaptureScope(loaded.captureScope || 'screen');
     setCaptureQuality(loaded.captureQuality || 'balanced');
     setActionSpeed(loaded.actionSpeed || 'balanced');
+    setShowOverlay(loaded.showOverlay !== false);
+    setCustomInstructions(loaded.customInstructions || '');
     setFreefallBin(loaded.freefallBin);
     setOllamaBaseUrl(loaded.ollamaBaseUrl);
     setAutoApproveSafeKeys(loaded.autoApproveSafeKeys === true);
@@ -212,6 +216,8 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
         captureScope,
         captureQuality,
         actionSpeed,
+        showOverlay,
+        customInstructions,
         freefallBin,
         ollamaBaseUrl,
         autoApproveSafeKeys,
@@ -453,6 +459,43 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
                         <option value="balanced">Balanced (default)</option>
                         <option value="fast">Fast (minimal delay)</option>
                       </select>
+                    </label>
+                    <div className="settings-row">
+                      <div>
+                        <div className="field-label">Show on-screen overlay</div>
+                        <div className="field-help">
+                          Display click-through Canopy coral-orange target rings and step captions in Guide and Drive modes.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={showOverlay}
+                        aria-label="Show on-screen overlay"
+                        className={`canopy-switch${showOverlay ? ' on' : ''}`}
+                        onClick={() => setShowOverlay((prev) => !prev)}
+                      >
+                        <span className="canopy-thumb" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="group-card">
+                    <span className="group-title">Custom instructions</span>
+                    <label className="field">
+                      <span className="field-label">Preferences appended to prompts</span>
+                      <textarea
+                        className="field-input"
+                        rows={3}
+                        maxLength={2000}
+                        value={customInstructions}
+                        onChange={(e) => setCustomInstructions(e.target.value)}
+                        placeholder="e.g., Prefer VS Code and Chrome. Keep replies concise."
+                        style={{ resize: 'vertical', minHeight: 68, fontFamily: 'inherit' }}
+                      />
+                      <span className="field-help">
+                        Saved locally in settings.json and appended as context to typed prompts.
+                      </span>
                     </label>
                   </div>
 
@@ -911,6 +954,29 @@ export function SettingsWindow({ onClose }: SettingsWindowProps) {
                           >
                             {diag?.sttStatus ?? 'unknown'}
                           </span>
+                        </span>
+                      </div>
+                      <div className="diag-row">
+                        <span className="diag-key">Focus context</span>
+                        <span
+                          className="diag-val mono"
+                          title={
+                            diag?.focusContext
+                              ? [
+                                  diag.focusContext.windowTitle,
+                                  diag.focusContext.controlName,
+                                  diag.focusContext.controlType
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')
+                              : 'Unavailable'
+                          }
+                        >
+                          {diag?.focusContext
+                            ? [diag.focusContext.windowTitle, diag.focusContext.controlName]
+                                .filter(Boolean)
+                                .join(' · ') || 'Unavailable'
+                            : 'Unavailable'}
                         </span>
                       </div>
                     </div>

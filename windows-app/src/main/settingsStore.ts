@@ -22,6 +22,8 @@ interface StoredConfig {
   captureScope: CaptureScope;
   captureQuality: CaptureQuality;
   actionSpeed: ActionSpeed;
+  showOverlay: boolean;
+  customInstructions: string;
   freefallBin: string;
   ollamaBaseUrl: string;
   autoApproveSafeKeys: boolean;
@@ -40,6 +42,8 @@ const DEFAULT_CONFIG: StoredConfig = {
   captureScope: 'screen',
   captureQuality: 'balanced',
   actionSpeed: 'balanced',
+  showOverlay: true,
+  customInstructions: '',
   freefallBin: '',
   ollamaBaseUrl: 'http://127.0.0.1:11434/v1',
   autoApproveSafeKeys: false
@@ -282,6 +286,8 @@ export class SettingsStore {
       actionSpeed: ALLOWED_ACTION_SPEEDS.includes(this.config.actionSpeed)
         ? this.config.actionSpeed
         : DEFAULT_CONFIG.actionSpeed,
+      showOverlay: this.config.showOverlay !== false,
+      customInstructions: typeof this.config.customInstructions === 'string' ? this.config.customInstructions : '',
       freefallBin: this.config.freefallBin,
       ollamaBaseUrl: this.config.ollamaBaseUrl,
       autoApproveSafeKeys: this.config.autoApproveSafeKeys === true,
@@ -390,6 +396,24 @@ export class SettingsStore {
       throw new Error('autoApproveSafeKeys must be a boolean.');
     }
 
+    if (input.showOverlay !== undefined && typeof input.showOverlay !== 'boolean') {
+      throw new Error('showOverlay must be a boolean.');
+    }
+
+    const customInstructions =
+      input.customInstructions !== undefined
+        ? input.customInstructions
+        : this.config.customInstructions || '';
+    if (typeof customInstructions !== 'string') {
+      throw new Error('customInstructions must be a string.');
+    }
+    if (customInstructions.includes('\0')) {
+      throw new Error('Custom instructions must not contain null characters.');
+    }
+    if (customInstructions.length > 2000) {
+      throw new Error('Custom instructions are too long (max 2000 characters).');
+    }
+
     const sttLanguage =
       input.sttLanguage !== undefined
         ? input.sttLanguage.trim()
@@ -431,6 +455,9 @@ export class SettingsStore {
       captureScope,
       captureQuality,
       actionSpeed,
+      showOverlay:
+        input.showOverlay !== undefined ? input.showOverlay : this.config.showOverlay !== false,
+      customInstructions: customInstructions.trim(),
       freefallBin,
       ollamaBaseUrl,
       autoApproveSafeKeys:
@@ -471,6 +498,8 @@ export class SettingsStore {
     captureScope: CaptureScope;
     captureQuality: CaptureQuality;
     actionSpeed: ActionSpeed;
+    showOverlay: boolean;
+    customInstructions: string;
     binOverride?: string;
     extraEnv: Record<string, string>;
   } {
@@ -520,6 +549,8 @@ export class SettingsStore {
       captureScope: pub.captureScope,
       captureQuality: pub.captureQuality,
       actionSpeed: pub.actionSpeed,
+      showOverlay: pub.showOverlay,
+      customInstructions: pub.customInstructions,
       binOverride: this.config.freefallBin.trim() || undefined,
       extraEnv
     };

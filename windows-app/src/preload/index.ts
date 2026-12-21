@@ -5,6 +5,7 @@ import type {
   ConfirmScope,
   FreefallAPI,
   LocalSpeechModelId,
+  OverlayActionEvent,
   PublicSettings,
   SaveSettingsInput,
   SessionMode,
@@ -30,6 +31,7 @@ const api: FreefallAPI = {
     ipcRenderer.invoke('freefall:reply-confirm', confirmId, approved, scope),
   dismissAnswer: () => ipcRenderer.invoke('freefall:dismiss-answer'),
   dismissError: () => ipcRenderer.invoke('freefall:dismiss-error'),
+  dismissPausedBanner: () => ipcRenderer.invoke('freefall:dismiss-paused-banner'),
   copyText: (text: string) => ipcRenderer.invoke('freefall:copy-text', text),
   toggleAlwaysOnTop: () => ipcRenderer.invoke('freefall:toggle-always-on-top'),
   reconnect: () => ipcRenderer.invoke('freefall:reconnect'),
@@ -113,6 +115,15 @@ const api: FreefallAPI = {
     ipcRenderer.on('freefall:speech-model-progress', handler);
     return () => {
       ipcRenderer.removeListener('freefall:speech-model-progress', handler);
+    };
+  },
+  onOverlayAction: (listener: (action: OverlayActionEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, action: OverlayActionEvent) => {
+      listener(action);
+    };
+    ipcRenderer.on('freefall:overlay-action', handler);
+    return () => {
+      ipcRenderer.removeListener('freefall:overlay-action', handler);
     };
   }
 };

@@ -91,6 +91,7 @@ function CompanionApp() {
   const captureOwnerRef = useRef<'none' | 'ptt' | 'live'>('none');
   const liveDesiredRef = useRef(false);
   const liveStartSeqRef = useRef(0);
+  const lastEscPressRef = useRef(0);
 
   const stopRecording = useCallback(async (sendEnd: boolean) => {
     const capture = captureRef.current;
@@ -301,6 +302,32 @@ function CompanionApp() {
     };
   }, [syncLiveMic, togglePtt]);
 
+  // Double-press Esc (within 600 ms) inside the focused Freefall popover stops active tasks.
+  // Never register global bare Escape.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (snapRef.current?.pendingConfirm) return;
+      const now = Date.now();
+      if (now - lastEscPressRef.current <= 600) {
+        lastEscPressRef.current = 0;
+        if (
+          snapRef.current?.currentTask ||
+          snapRef.current?.live.on ||
+          snapRef.current?.listening ||
+          snapRef.current?.transcribing
+        ) {
+          event.preventDefault();
+          void window.freefall.stopTask();
+        }
+      } else {
+        lastEscPressRef.current = now;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const transcribingSec = useElapsedSeconds(
     Boolean(snap?.transcribing),
     snap?.transcribingStartedAt ?? null
@@ -403,6 +430,23 @@ function CompanionApp() {
           </div>
         )}
 
+        {snap.pausedByUser && (
+          <div className="banner demo" role="status">
+            <span className="banner-msg">
+              <strong>Paused — You have control.</strong>{' '}
+              {snap.pauseReason || 'Freefall stopped and cleared overlays.'}
+            </span>
+            <button
+              type="button"
+              className="link-btn"
+              style={{ color: '#ffe3a3', fontWeight: 600 }}
+              onClick={() => void window.freefall.dismissPausedBanner()}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {snap.lastError && (
           <div className="banner error" role="alert">
             <span className="banner-msg">
@@ -492,6 +536,7 @@ function CompanionApp() {
               task={snap.currentTask}
               plannedLines={snap.plannedLines}
               commandSteps={snap.commandSteps}
+              focusContext={snap.focusContext}
               onStop={() => void window.freefall.stopTask()}
             />
           </>
@@ -569,6 +614,7 @@ function CompanionApp() {
       {snap.pendingConfirm && (
         <ConsentModal
           confirm={snap.pendingConfirm}
+          focusContext={snap.focusContext}
           onReply={(id, approved, scope) => void window.freefall.replyConfirm(id, approved, scope)}
         />
       )}

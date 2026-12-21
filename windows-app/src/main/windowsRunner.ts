@@ -1,5 +1,5 @@
 import { ChildProcess, execFile, spawn } from 'node:child_process';
-import type { ActionSpeed } from '../shared/ipcTypes';
+import type { ActionSpeed, FocusContext } from '../shared/ipcTypes';
 import { resolvePythonExecutable } from './brainManager';
 
 export const ACTION_SPEED_DELAY_MS: Record<ActionSpeed, number> = {
@@ -26,6 +26,7 @@ export interface WindowsGeometry {
 }
 
 const COMMAND_TIMEOUT_MS = 25_000;
+const FOCUS_TIMEOUT_MS = 1_500;
 
 /**
  * Persistent lightweight Python worker bridging Drive mode commands directly
@@ -35,7 +36,7 @@ const COMMAND_TIMEOUT_MS = 25_000;
  * Uses strict JSON-lines stdin/stdout framing and never spawns with shell: true.
  */
 const WORKER_SCRIPT = [
-  'import asyncio, json, sys',
+  'import asyncio, ctypes, json, sys',
   'from freefall.commands import parse_line',
   'from freefall.clock import SessionClock',
   'from freefall.safety.killswitch import KillSwitch',
@@ -46,11 +47,40 @@ const WORKER_SCRIPT = [
   'ks = KillSwitch()',
   'backend = WindowsBackend()',
   'executor = Executor(backend, clock, killswitch=ks, live=True)',
+  'def read_win_focus():',
+  '    try:',
+  '        user32 = ctypes.windll.user32',
+  '        hwnd = user32.GetForegroundWindow()',
+  '        win_title = None',
+  '        if hwnd:',
+  '            length = user32.GetWindowTextLengthW(hwnd)',
+  '            if length > 0:',
+  '                buf = ctypes.create_unicode_buffer(min(length + 1, 512))',
+  '                user32.GetWindowTextW(hwnd, buf, len(buf))',
+  '                win_title = buf.value or None',
+  '        ctrl_name = None',
+  '        ctrl_type = None',
+  '        try:',
+  '            import uiautomation as auto',
+  '            el = auto.GetFocusedControl()',
+  '            if el is not None:',
+  '                ctrl_name = (el.Name or "").strip() or None',
+  '                ctrl_type = (el.ControlTypeName or "").strip() or None',
+  '        except Exception:',
+  '            pass',
+  '        if not win_title and not ctrl_name and not ctrl_type:',
+  '            return None',
+  '        return {"windowTitle": win_title, "controlName": ctrl_name, "controlType": ctrl_type}',
+  '    except Exception:',
+  '        return None',
   'async def handle(req):',
   '    op = req.get("op")',
   '    if op == "release_all":',
   '        executor.release_all()',
   '        return {"ok": True, "observed": {"via": "hid-events", "released": True}}',
+  '    if op == "get_focus":',
+  '        focus = read_win_focus()',
+  '        return {"ok": True, "observed": {"via": "uia", "focus": focus}}',
   '    line = req.get("line", "")',
   '    w = int(req.get("width", 1920))',
   '    h = int(req.get("height", 1080))',
@@ -303,6 +333,52 @@ export class WindowsRunner {
       },
       binOverride
     );
+  }
+
+  /**
+   * Timeout-guarded Windows foreground/UIA focus probe.
+   * Returns null gracefully when UIA or worker is unavailable.
+   */
+  async getFocus(binOverride?: string): Promise<FocusContext | null> {
+    if (process.platform !== 'win32') return null;
+    let child: ChildProcess;
+    try {
+      child = this.ensureWorker(binOverride);
+    } catch {
+      return null;
+    }
+
+    const res = await new Promise<WindowsExecResult>((resolve) => {
+      const entry: PendingCommand = {
+        resolve,
+        timer: setTimeout(() => {
+          const idx = this.pending.indexOf(entry);
+          if (idx >= 0) this.pending.splice(idx, 1);
+          resolve({ ok: false, error: 'Focus probe timed out.', observed: { via: 'uia', focus: null } });
+        }, FOCUS_TIMEOUT_MS)
+      };
+
+      this.pending.push(entry);
+      child.stdin?.write(JSON.stringify({ op: 'get_focus' }) + '\n', (err) => {
+        if (err) {
+          clearTimeout(entry.timer);
+          const idx = this.pending.indexOf(entry);
+          if (idx >= 0) this.pending.splice(idx, 1);
+          resolve({ ok: false, error: err.message, observed: { via: 'uia', focus: null } });
+        }
+      });
+    });
+
+    if (!res.ok) return null;
+    const rawFocus = res.observed?.focus;
+    if (!rawFocus || typeof rawFocus !== 'object') return null;
+    const f = rawFocus as { windowTitle?: unknown; controlName?: unknown; controlType?: unknown };
+    return {
+      windowTitle: typeof f.windowTitle === 'string' && f.windowTitle.trim() ? f.windowTitle.trim() : null,
+      controlName: typeof f.controlName === 'string' && f.controlName.trim() ? f.controlName.trim() : null,
+      controlType: typeof f.controlType === 'string' && f.controlType.trim() ? f.controlType.trim() : null,
+      at: Date.now()
+    };
   }
 
   async execute(
